@@ -486,6 +486,10 @@
 	  <div id="game2" style="width: 100%; height: 100%; ">
 	    <div id="openfl-content" onblur="window.focus(); window.scrollTo(0, 0);" style="width: calc(100%); float:left;">
 	      <script type="text/javascript">
+	        // An incomplete SDK stub makes the game skip its standalone save path.
+	        if (window.CrazyGames && !window.CrazyGames.SDK?.data) {
+	          delete window.CrazyGames;
+	        }
 	        lime.embed("BaseballBros", "openfl-content", 0, 0, {
 	          parameters: {}
 	        });

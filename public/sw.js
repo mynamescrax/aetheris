@@ -1764,6 +1764,8 @@ self.addEventListener("fetch", function (event) {
             return surfacerouteerror(r, event.request);
           })
           .then(function (r) {
+            // Some APIs label plain-text replies as HTML. Only pages need shims.
+            if (event.request.mode !== "navigate") return r;
             return injecthtmlshims(r, { desktopua: spoofdesktopua });
           })
           .then(function (r) {

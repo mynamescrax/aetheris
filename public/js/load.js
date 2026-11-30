@@ -89,6 +89,7 @@
       "https://selenite.cc/resources/semag/60sburgerrun/index.html":
         "/assets/games/60sburgerrun.html",
       "https://gn-math.github.io/html/410-fix.html": "/assets/games/telekinesisdrive.html",
+      "https://gn-math.github.io/html/805-fix.html": "/assets/games/plagueincevolved.html",
       "https://velara.my/assets/games/onepiecefighting.html": "/assets/games/onepiecefighting.html",
       "https://velara.my/assets/games/1on1tennis.html": "/assets/games/1on1tennis.html",
     };
@@ -701,7 +702,7 @@
     // SharedArrayBuffer requires isolation at the top level, not just inside
     // the game iframe. Keep this opt-in so other apps retain their embeds.
     var sharedMemoryGame = itemsources(entry).some(function (source) {
-      return /https:\/\/truffled\.lol\/games\/(casual|tbc)\//.test(sourceurl(source) || "");
+      return /https:\/\/truffled\.lol\/games\/(casual|castle|tbc)\//.test(sourceurl(source) || "");
     });
     if (sharedMemoryGame && !window.crossOriginIsolated) {
       if (params.get("isolated") !== "1" || window.top !== window) {

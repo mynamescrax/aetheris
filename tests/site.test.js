@@ -415,7 +415,7 @@ test("the player refreshes its source list as catalogs merge in", () => {
 // Loads the real service worker in a VM with just enough of the worker
 // global to evaluate its top-level code, so its string builders and helpers
 // can be exercised without a browser.
-function loadswRuntime(userAgent, adspoofSource) {
+function loadswRuntime(userAgent, adspoofSource, events = {}) {
   const source = fs.readFileSync(
     new URL("../public/sw.js", import.meta.url),
     "utf8",
@@ -428,7 +428,9 @@ function loadswRuntime(userAgent, adspoofSource) {
         origin: "https://aetheris.test",
         hostname: "aetheris.test",
       },
-      addEventListener() {},
+      addEventListener(name, handler) {
+        events[name] = handler;
+      },
       skipWaiting() {},
       clients: { claim() {} },
     },
@@ -458,6 +460,35 @@ function loadswRuntime(userAgent, adspoofSource) {
   vm.runInNewContext(source, context);
   return context;
 }
+
+test("proxy shims leave HTML-labeled matchmaking replies untouched", async () => {
+  const events = {};
+  const sw = loadswRuntime("Fixture", undefined, events);
+  const serverUrl = "https://server.example:5005";
+  const requestUrl = "https://aetheris.test/~/sj/tab/frame/" +
+    encodeURIComponent("https://skribbl.io/api/play");
+  sw.ensurecontrollerloaded = () => true;
+  sw.buildrouteevent = async event => event;
+  sw.$scramjetController = {
+    shouldRoute: () => true,
+    route: async () => new Response(serverUrl, {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    }),
+  };
+  await sw.settingsrestored;
+  sw.adblockenabled = false;
+  async function responseBody(mode) {
+    let response;
+    events.fetch({
+      request: { url: requestUrl, mode },
+      respondWith: pending => { response = pending; },
+      waitUntil() {},
+    });
+    return (await response).text();
+  }
+  assert.equal(await responseBody("cors"), serverUrl);
+  assert.match(await responseBody("navigate"), /<script>/);
+});
 
 test("desktop UA spoof follows the real Chrome major and keeps hints consistent", async () => {
   const chromium = loadswRuntime(

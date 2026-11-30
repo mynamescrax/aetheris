@@ -2002,6 +2002,12 @@ canvas {
 		<!--preloader-end-->
 
 		
+		<script>
+			// This bundle expects the legacy CrazyGames API if the global exists.
+			if (window.CrazyGames && !window.CrazyGames.CrazySDK?.getInstance) {
+				delete window.CrazyGames;
+			}
+		</script>
 		<script type="text/javascript" src="main.js" nonce="qdhAB9vIEyxuPCqnXvX_tA"></script>
 
 		<div style="position: fixed; z-index: 5; color: white; display: none" id="asd">ASD</div>

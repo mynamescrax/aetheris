@@ -144,6 +144,10 @@ test("binary validation distinguishes first and later split chunks", () => {
   assert.equal(validGameAsset("x.data.unityweb.part1", binary), true);
   assert.equal(validGameAsset("x.data.unityweb.part2", Buffer.alloc(1024)), true);
   assert.equal(validGameAsset("x.wasm.unityweb", Buffer.concat([Buffer.from([0,97,115,109]), Buffer.alloc(1024)])), true);
+  const continuation = Buffer.alloc(1024, 0x94);
+  assert.equal(validGameAsset("6b69ec426bff8a6bd4e760a1d5f507b9.wasm.part01", continuation), true);
+  assert.equal(validGameAsset("6b69ec426bff8a6bd4e760a1d5f507b9.wasm.part00", continuation), false);
+  assert.equal(validGameAsset("other.wasm.part01", continuation), false);
 });
 
 test("the CDN relay rejects encoded traversal and enforces its cache budget", async () => {

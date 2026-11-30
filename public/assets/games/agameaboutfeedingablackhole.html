@@ -140,78 +140,46 @@ body {
 		<script src="index.js"></script>
 		<script src="main.js"></script>
 		<script>
-(function() {
-	var loadingText = document.querySelector("#loading-text");
-    'use strict';
+(async function () {
+    const loadingText = document.getElementById("loading-text");
+    const originalFetch = window.fetch.bind(window);
+    const files = [
+        { name: "index.pck", count: 7, type: "application/octet-stream" },
+        { name: "index.wasm", count: 2, type: "application/wasm" }
+    ];
+    let loaded = 0;
 
-    const originalFetch = window.fetch;
-    const mergedData = {}; 
-    const pendingRequests = {}; 
-
-    window.fetch = function(url, ...args) {
-        const urlString = url.toString();
-        
-        if (urlString.endsWith("index.pck") || urlString.endsWith("index.wasm")) {
-
-            if (mergedData[urlString]) {
-                return Promise.resolve(new Response(mergedData[urlString]));
-            }
-
-            return new Promise((resolve) => {
-                if (!pendingRequests[urlString]) pendingRequests[urlString] = [];
-                pendingRequests[urlString].push(resolve);
-            });
+    async function mergeFile({ name, count, type }) {
+        const parts = [];
+        for (let i = 1; i <= count; i++) {
+            const part = name + ".part" + i;
+            const response = await originalFetch(part);
+            if (!response.ok) throw new Error(part + " (HTTP " + response.status + ")");
+            parts.push(await response.arrayBuffer());
+            loadingText.textContent = "LOADING... (" + (++loaded) + "/9)";
         }
-        return originalFetch(url, ...args);
-    };
-
-    async function mergeFiles(baseFileName, start, end) {
-        const buffers = [];
-        console.log(`[Merger] Starting merge for ${baseFileName}...`);
-
-        try {
-            for (let i = start; i <= end; i++) {
-                const partName = `${baseFileName}.part${i}`;
-                const response = await originalFetch(partName);
-                
-                if (!response.ok) throw new Error(`Part ${i} missing for ${baseFileName}`);
-                
-                const data = await response.arrayBuffer();
-                buffers.push(data);
-				loadingText.textContent = "LOADING... ("+i+"/9)";
-                console.log(`[Merger] Loaded ${partName}`);
-            }
-
-            const mergedBlob = new Blob(buffers, { type: 'application/octet-stream' });
-            mergedData[baseFileName] = mergedBlob;
-
-            if (pendingRequests[baseFileName]) {
-                pendingRequests[baseFileName].forEach(resolve => {
-                    resolve(new Response(mergedBlob));
-                });
-                delete pendingRequests[baseFileName];
-            }
-
-            return mergedBlob;
-        } catch (err) {
-            console.error(`[Merger] Failed to merge ${baseFileName}:`, err);
-        }
+        return new Blob(parts, { type });
     }
 
-    async function init() {
-        await Promise.all([
-            mergeFiles("index.pck", 1, 7),
-            mergeFiles("index.wasm", 1, 2)
-        ]);
-
-        console.log("[Merger] All files ready. Starting Godot...");
-        if (typeof window.godotRunStart === 'function') {
-			loadingText.remove();
-            window.godotRunStart();
-        }
+    try {
+        if (typeof window.godotRunStart !== "function") throw new Error("Godot engine unavailable");
+        const buffers = await Promise.all(files.map(mergeFile));
+        const assets = new Map(files.map((file, index) => [
+            new URL(file.name, document.baseURI).href, buffers[index]
+        ]));
+        window.fetch = function (input, options) {
+            const key = new URL(input.url || input, document.baseURI);
+            key.search = "";
+            key.hash = "";
+            const asset = assets.get(key.href);
+            return asset ? Promise.resolve(new Response(asset)) : originalFetch(input, options);
+        };
+        window.godotRunStart();
+        loadingText.remove();
+    } catch (error) {
+        loadingText.textContent = "Could not load the game. Reload to retry.";
+        console.error(error);
     }
-
-    init();
 })();
 		</script>
 	</body>

@@ -5,6 +5,99 @@ import vm from "node:vm";
 import { createHash } from "node:crypto";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
+test("Black Hole serves assembled Godot assets for absolute URLs and Request objects", async () => {
+  const html = read("../public/assets/games/agameaboutfeedingablackhole.html");
+  const start = html.indexOf("(async function () {");
+  const script = html.slice(start, html.indexOf("</script>", start));
+  const baseURI = "https://cdn.example/game/";
+  const loadingText = { remove() {} };
+  let started;
+  const window = {
+    fetch: async part => new Response(Uint8Array.of(Number(part.at(-1)))),
+    godotRunStart() {
+      started = Promise.all([
+        window.fetch(baseURI + "index.pck?v=1"),
+        window.fetch(new Request(baseURI + "index.wasm")),
+      ]);
+    },
+  };
+  await vm.runInNewContext(script, {
+    window, document: { baseURI, getElementById: () => loadingText },
+    URL, Blob, Response,
+  });
+  const [pack, wasm] = await started;
+  assert.deepEqual([...new Uint8Array(await pack.arrayBuffer())], [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual([...new Uint8Array(await wasm.arrayBuffer())], [1, 2]);
+  assert.equal(wasm.headers.get("content-type"), "application/wasm");
+});
+
+test("Plague Inc retries an unavailable part and reports a missing part by name", async () => {
+  const html = read("../public/assets/games/plagueincevolved.html");
+  const script = html.slice(html.indexOf("    async function fetchPart("), html.indexOf("    /* CONFIG ONLY */"));
+  const responses = [
+    new Response(null, { status: 502 }),
+    new Response(Uint8Array.of(7)),
+    new Response(null, { status: 404 }),
+  ];
+  const context = {
+    fetch: async () => responses.shift(),
+    setTimeout: resolve => resolve(),
+    loaded: 0,
+    update() {},
+  };
+  vm.runInNewContext(script, context);
+  assert.deepEqual([...await context.fetchPart("https://cdn.example/engine.part01")], [7]);
+  assert.equal(context.loaded, 1);
+  await assert.rejects(context.fetchPart("https://cdn.example/game.part02"), /game\.part02 \(HTTP 404\)/);
+});
+
+test("A Date with Death retries interrupted downloads without accepting error pages", async () => {
+  const html = read("../public/assets/games/adatewithdeath.html");
+  const script = html.slice(html.indexOf("    async function fetchPart("), html.indexOf("    async function fetchAndMerge("));
+  const responses = [
+    new Response(null, { status: 503 }),
+    { ok: true, arrayBuffer: async () => { throw new Error("Connection dropped"); } },
+    new Response(Uint8Array.of(42)),
+  ];
+  const context = {
+    fetch: async () => responses.shift(),
+    setTimeout: resolve => resolve(),
+  };
+  vm.runInNewContext(script, context);
+  assert.deepEqual([...new Uint8Array(await context.fetchPart("asset", "Engine part 1"))], [42]);
+  assert.equal(responses.length, 0);
+
+  responses.push(new Response("Not found", { status: 404 }), new Response("Unneeded retry"));
+  await assert.rejects(context.fetchPart("asset", "Game Files part 7"), /Game Files part 7 \(HTTP 404\)/);
+  assert.equal(responses.length, 1);
+});
+
+test("Amanda assembles asset parts in order and rejects failed downloads", async () => {
+  const html = read("../public/assets/games/amandatheadventurer.html");
+  const script = html.slice(html.indexOf("        async function mergeFiles("), html.indexOf("        function getParts("));
+  const calls = [];
+  const context = {
+    Blob, URL, loadingText: {}, setTimeout: resolve => resolve(),
+    fetch: async part => {
+      calls.push(part);
+      if (part === "missing") return new Response("Not found", { status: 404 });
+      if (part === "a" && calls.filter(value => value === part).length === 1) {
+        return new Response(null, { status: 503 });
+      }
+      return new Response(part);
+    },
+  };
+  vm.runInNewContext(script, context);
+  const url = await context.mergeFiles(["a", "b", "c", "d", "e"]);
+  try {
+    assert.equal(await (await fetch(url)).text(), "abcde");
+    assert.ok(calls.lastIndexOf("a") < calls.indexOf("e"));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  await assert.rejects(context.mergeFiles(["missing"]), /HTTP 404/);
+});
+
 test("Assessment Examination mounts the complete split pack before starting Godot", async () => {
   const html = read("../public/assets/games/AssessmentExamination.html");
   const script = html.slice(
@@ -90,6 +183,7 @@ test("repaired provider bookmarks resolve locally even when the provider catalog
       "60sburgerrun",
     ],
     ["https://gn-math.github.io/html/410-fix.html", "telekinesisdrive"],
+    ["https://gn-math.github.io/html/805-fix.html", "plagueincevolved"],
     [
       "https://velara.my/assets/games/onepiecefighting.html",
       "onepiecefighting",
@@ -230,17 +324,20 @@ test("Vice City preserves blob URL case when forwarding assembled files", async 
 test("shared-memory games leave the shell for an isolated player in the same tab", async () => {
   const source = read("../public/js/load.js");
   const loaditem = source.slice(source.indexOf("  async function loaditem("), source.indexOf("  function setupfavoritebutton("));
-  const context = { window: { top: { location: {} }, crossOriginIsolated: false },
-    location: { href: "https://aetheris.win/load.html?game=casual" },
-    params: new URLSearchParams("game=casual"), URL,
-    itemsources: () => [{ url: "https://truffled.lol/games/casual/index.html" }],
-    sourceurl: source => source.url };
-  vm.runInNewContext(loaditem, context);
-  await context.loaditem({});
-  assert.equal(context.window.top.location.href, "https://aetheris.win/load.html?game=casual&isolated=1");
-  context.window.top = context.window;
-  context.params.set("isolated", "1");
-  await assert.rejects(context.loaditem({}), /needs shared memory/);
+  for (const game of ["casual", "castle", "tbc"]) {
+    const url = "https://aetheris.win/load.html?game=" + game;
+    const context = { window: { top: { location: {} }, crossOriginIsolated: false },
+      location: { href: url },
+      params: new URLSearchParams("game=" + game), URL,
+      itemsources: () => [{ url: "https://truffled.lol/games/" + game + "/index.html" }],
+      sourceurl: source => source.url };
+    vm.runInNewContext(loaditem, context);
+    await context.loaditem({});
+    assert.equal(context.window.top.location.href, url + "&isolated=1");
+    context.window.top = context.window;
+    context.params.set("isolated", "1");
+    await assert.rejects(context.loaditem({}), /needs shared memory/);
+  }
 });
 
 

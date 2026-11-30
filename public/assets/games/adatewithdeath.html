@@ -73,6 +73,25 @@
 
     window.isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
 
+    async function fetchPart(url, part) {
+        for (let attempt = 1; attempt <= 3; attempt++) {
+            let response;
+            try {
+                response = await fetch(url);
+                if (response.ok) return await response.arrayBuffer();
+            } catch (error) {
+                if (attempt === 3) {
+                    throw new Error(`Could not download ${part}. Reload to retry.`, { cause: error });
+                }
+            }
+            if (response && !response.ok &&
+                ((response.status !== 429 && response.status < 500) || attempt === 3)) {
+                throw new Error(`Could not download ${part} (HTTP ${response.status}). Reload to retry.`);
+            }
+            await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+        }
+    }
+
     async function fetchAndMerge(config, label) {
         const chunks = [];
         const progressElement = document.getElementById('statusProgress');
@@ -84,10 +103,7 @@
             
             textElement.innerText = `Downloading ${label} (${i}/${config.count})...`;
             
-            const response = await fetch(url);
-            if (!response.ok) throw new Error(`CDN Error: Failed to fetch ${url}`);
-            
-            chunks.push(await response.arrayBuffer());
+            chunks.push(await fetchPart(url, `${label} part ${i} of ${config.count}`));
             
             // Global progress calculation
             const totalSteps = FILE_CONFIG.zip.count + FILE_CONFIG.wasm.count;

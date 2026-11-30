@@ -78,8 +78,12 @@
     }
 
     async function fetchPart(url) {
-      const res = await fetch(url)
-      if (!res.ok) return null
+      let res = await fetch(url)
+      if (res.status === 429 || res.status >= 500) {
+        await new Promise(resolve => setTimeout(resolve, 750))
+        res = await fetch(url)
+      }
+      if (!res.ok) throw new Error("Could not download " + url.split("/").pop() + " (HTTP " + res.status + ").")
       const buf = await res.arrayBuffer()
       loaded += buf.byteLength
       update()
@@ -131,9 +135,7 @@
       const wasmUrl = URL.createObjectURL(new Blob([wasm], { type: "application/wasm" }))
       const dataUrl = URL.createObjectURL(new Blob([data]))
 
-      document.getElementById("loader").style.display = "none"
-
-      createUnityInstance(document.querySelector("#unity-canvas"), {
+      await createUnityInstance(document.querySelector("#unity-canvas"), {
         dataUrl: dataUrl,
         frameworkUrl: baseBuild + "b4b58f3ff6d98fbfb83482e25e0e9a5c.framework.js",
         codeUrl: wasmUrl,
@@ -142,9 +144,13 @@
         productName: "Plague Inc",
         productVersion: "1.18.3.2"
       })
+      document.getElementById("loader").style.display = "none"
     }
 
-    start()
+    start().catch(error => {
+      document.getElementById("text").textContent = error.message + " Reload to retry."
+      console.error(error)
+    })
   </script>
 
 </body>
