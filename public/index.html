@@ -1,12 +1,16 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <script src="./js/site.js?v=20261124.1"></script>
+    <script src="./js/site.js?v=20261201.1"></script>
     <script src="./js/chat-notifications.js?v=20261115.1"></script>
     <script defer src="./js/tutorial.js?v=20261103.1"></script>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Aetheris</title>
+    <title>Aetheris | Browser Games, Apps, Chat and AI</title>
+    <meta
+      name="description"
+      content="Play browser games and explore web apps, chat, and AI tools on Aetheris."
+    />
     <link
       rel="shortcut icon"
       href="./assets/images/icon.png"
@@ -376,7 +380,7 @@
           >
         </div>
         <div class="navitem">
-          <a href="#" data-page="games"
+          <a href="/maths.html" data-page="games"
             ><img src="./assets/images/games.png" alt="" /><span
               class="nav-label"
               >Games</span
@@ -384,7 +388,7 @@
           >
         </div>
         <div class="navitem">
-          <a href="#" data-page="apps"
+          <a href="/apps.html" data-page="apps"
             ><img src="./assets/images/apps.png" alt="" /><span
               class="nav-label"
               >Apps</span
@@ -424,7 +428,7 @@
           >
         </div>
         <div class="navitem">
-          <a href="#" data-page="ai"
+          <a href="/ai.html" data-page="ai"
             ><img src="./assets/images/ai.png" alt="" /><span class="nav-label"
               >AI</span
             ></a
@@ -450,7 +454,7 @@
           >
         </div>
         <div class="navitem">
-          <a href="#" data-page="links"
+          <a href="/links.html" data-page="links"
             ><img src="./assets/images/links.svg" alt="" /><span
               class="nav-label"
               >Links</span
@@ -458,7 +462,7 @@
           >
         </div>
         <div class="navitem">
-          <a href="#" data-page="about"
+          <a href="/about.html" data-page="about"
             ><img src="./assets/images/about.png" alt="" /><span
               class="nav-label"
               >About</span
@@ -571,6 +575,27 @@
         });
       }
 
+      var lastReportedRoute;
+      function reportSection(route) {
+        if (route.route === lastReportedRoute || typeof window.gtag !== "function") return;
+        lastReportedRoute = route.route;
+
+        var section = route.name;
+        var params = new URLSearchParams(route.url.split("?")[1]);
+        var event = {
+          ai: "ai_opened",
+          chat: "chat_opened",
+          search: params.get("q") ? "search_used" : null,
+          load: params.get("game") ? "game_launched" : null,
+        }[section];
+
+        window.gtag("event", "page_view", {
+          page_location: new URL(Aetheris.parseRoute(section).url, location.origin).href,
+          page_title: section.charAt(0).toUpperCase() + section.slice(1),
+        });
+        if (event) window.gtag("event", event);
+      }
+
       function gopage(value, fromHistory) {
         var route = Aetheris.parseRoute(value) || Aetheris.parseRoute("home");
         if (route.name === "chat") chatbadge(0);
@@ -627,6 +652,7 @@
           navigating = false;
           // A card clicked inside the frame has its own history entry.
           requestedUrl = route.url;
+          reportSection(route);
           history.replaceState(null, "", "#" + route.route);
           updateActiveNav(
             route.name === "load" && route.url.includes("app=")
@@ -646,24 +672,11 @@
       mainframe.src = initialRoute.url;
       gopage(location.hash.slice(1) || "home", true);
 
-      // gtag.js only runs in this shell (see site.js). The shell's own
-      // page_view covers the first page; report the ones opened after it.
-      var framepages = 0;
-      mainframe.addEventListener("load", function () {
-        try {
-          var doc = mainframe.contentDocument;
-          if (!doc || !Aetheris.routeForUrl(doc.location.href)) return;
-          if (framepages++ === 0 || typeof window.gtag !== "function") return;
-          window.gtag("event", "page_view", {
-            page_location: doc.location.href,
-            page_title: doc.title,
-          });
-        } catch (_) {}
-      });
 
       document.querySelectorAll(".navitem a, .logo a").forEach(function (el) {
-        el.href = "#" + el.getAttribute("data-page");
+        if (el.getAttribute("href") === "#") el.href = "#" + el.getAttribute("data-page");
         el.addEventListener("click", function (e) {
+          if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
           var page = this.getAttribute("data-page");
           if (page) gopage(page);

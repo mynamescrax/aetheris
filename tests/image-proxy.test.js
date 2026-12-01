@@ -229,3 +229,26 @@ test(
     assert.equal(calls, 3);
   },
 );
+
+test("missing covers back off briefly and recover when the image returns", async (t) => {
+  const app = Fastify();
+  t.after(() => app.close());
+  let now = 1000;
+  let calls = 0;
+  registerImageProxy(app, {
+    now: () => now,
+    download: async () => {
+      if (++calls === 1) throw Object.assign(new Error("Gone"), { upstreamStatus: 410 });
+      return { mime: "image/png", bytes: Buffer.from("restored") };
+    },
+  });
+  const url = "/img?url=https://example.test/missing.png";
+  const first = await app.inject(url);
+  assert.equal(first.statusCode, 404);
+  assert.equal(first.headers["cache-control"], "no-store");
+  assert.equal((await app.inject(url)).statusCode, 404);
+  assert.equal(calls, 1);
+  now += 60_000;
+  assert.equal((await app.inject(url)).body, "restored");
+  assert.equal(calls, 2);
+});

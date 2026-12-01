@@ -1,64 +1,6 @@
 (function () {
   "use strict";
 
-  // Google Analytics 4 – single injector for every page (site.js loads first
-  // on all main pages). Keeps the Measurement ID in one place instead of
-  // pasting the gtag snippet into 14 HTML files.
-  //
-  // Only the outermost Aetheris window loads gtag. Pages shown inside the
-  // shell's frame skip it and the shell (index.html) reports them instead,
-  // so ~530KB of gtag.js doesn't run again on every tab switch and a visit
-  // isn't counted twice (shell + first page).
-  function ancestorhasga() {
-    try {
-      var w = window;
-      while (w !== w.parent) {
-        w = w.parent;
-        if (w._aetherisGaLoaded) return true;
-      }
-    } catch (_) {
-      // cross-origin parent: not ours, load gtag here
-    }
-    return false;
-  }
-  try {
-    var GA_ID = "G-VLF4220GP2";
-    if (
-      GA_ID &&
-      !window._aetherisGaLoaded &&
-      typeof document !== "undefined" &&
-      document.head &&
-      !ancestorhasga()
-    ) {
-      window._aetherisGaLoaded = true;
-      window.dataLayer = window.dataLayer || [];
-      window.gtag =
-        window.gtag ||
-        function () {
-          window.dataLayer.push(arguments);
-        };
-      window.gtag("js", new Date());
-      window.gtag("config", GA_ID);
-      // Let the visible app load first. Keep the queue and ancestor marker
-      // available immediately so iframe navigation never injects a second copy.
-      function loadAnalytics() {
-        var gaScript = document.createElement("script");
-        gaScript.async = true;
-        gaScript.src = "https://www.googletagmanager.com/gtag/js?id=" + GA_ID;
-        document.head.appendChild(gaScript);
-      }
-      function scheduleAnalytics() {
-        if (typeof window.requestIdleCallback === "function")
-          window.requestIdleCallback(loadAnalytics, { timeout: 2500 });
-        else setTimeout(loadAnalytics, 1200);
-      }
-      if (document.readyState === "complete") scheduleAnalytics();
-      else window.addEventListener("load", scheduleAnalytics, { once: true });
-    }
-  } catch (_) {
-    // Analytics must never break the site.
-  }
-
   if (window.parent !== window)
     document.documentElement.classList.add("in-iframe");
 
@@ -227,6 +169,51 @@
     } catch (_) {
       return null;
     }
+  }
+
+  // The shell reports iframe sections. Standalone first-party pages use GA's
+  // initial page view with a URL that excludes search and navigation data.
+  try {
+    var isShell = location.pathname === "/" || location.pathname === "/index.html";
+    var GA_ID = "G-VLF4220GP2";
+    if (
+      GA_ID &&
+      !window._aetherisGaLoaded &&
+      typeof document !== "undefined" &&
+      document.head &&
+      window.parent === window &&
+      (isShell || routeForUrl(location.href))
+    ) {
+      window._aetherisGaLoaded = true;
+      window.dataLayer = window.dataLayer || [];
+      window.gtag =
+        window.gtag ||
+        function () {
+          window.dataLayer.push(arguments);
+        };
+      window.gtag("js", new Date());
+      window.gtag("config", GA_ID, {
+        send_page_view: !isShell,
+        page_location: location.origin + location.pathname,
+      });
+      // Let the visible app load first. Keep the queue and ancestor marker
+      // available immediately so iframe navigation never injects a second copy.
+      function loadAnalytics() {
+        var gaScript = document.createElement("script");
+        gaScript.async = true;
+        gaScript.src = "https://www.googletagmanager.com/gtag/js?id=" + GA_ID;
+        document.head.appendChild(gaScript);
+      }
+      function scheduleAnalytics() {
+        if (typeof window.requestIdleCallback === "function")
+          window.requestIdleCallback(loadAnalytics, { timeout: 2500 });
+        else setTimeout(loadAnalytics, 1200);
+      }
+      if (document.readyState === "complete") scheduleAnalytics();
+      else window.addEventListener("load", scheduleAnalytics, { once: true });
+    }
+  } catch (_) {
+    // Analytics must never break the site.
   }
 
   var expanded = null;
