@@ -707,6 +707,8 @@ function ratelimitfor(method, path) {
 
   if (method === "POST" && path === "/api/accounts/password")
     return { group: "account-password", limit: 5, perAccount: true, ipLimit: 60 };
+  if (method === "POST" && ["/api/accounts/recovery-question", "/api/accounts/reset-password"].includes(path))
+    return { group: "account-recovery", limit: 20 };
   if (method === "POST" && path === "/api/accounts/logout-others")
     return { group: "account-sessions", limit: 30, perAccount: true, ipLimit: 300 };
   if (method !== "POST") return null;
@@ -716,6 +718,8 @@ function ratelimitfor(method, path) {
     return { group: path, limit: 10, windowMs: 120_000 };
   // schools share one IP, so sends are metered per account; the IP ceiling
   // only stops one client farming many accounts
+  if (/^\/api\/dm\/[^/]+\/block$/.test(path))
+    return { group: "dm-block", limit: 30, perAccount: true, ipLimit: 300 };
   if (path.startsWith("/api/dm/"))
     return { group: "dm-send", limit: 60, perAccount: true, ipLimit: 600 };
   if (path.startsWith("/api/dm-inbox/read/"))
@@ -1232,9 +1236,31 @@ function registerallowed(req) {
 // new passwords only; login still accepts the old 4-character minimum
 const MIN_PASSWORD_LENGTH = 6;
 
+function validRecoveryAnswer(answer) {
+  return typeof answer === "string" && answer.length <= 128 && answer.trim().length > 0;
+}
+
+function normalizeRecoveryAnswer(answer) {
+  return answer.trim().normalize("NFKC").toLowerCase();
+}
+
+function recoveryMatches(recovery, code) {
+  return typeof recovery?.codeHash === "string" && HASHED_KEY.test(recovery.codeHash) && timingSafeEqual(
+    Buffer.from(recovery.codeHash, "hex"),
+    Buffer.from(tokenkey(code), "hex"),
+  );
+}
+
 fastify.post("/api/accounts/register", async (req, reply) => {
   const ip = getclientip(req);
-  const { username, password, deviceId: deviceid } = req.body || {};
+  const { username, password, deviceId: deviceid, recoveryQuestion, recoveryAnswer } = req.body || {};
+  const enrollRecovery = recoveryQuestion !== undefined || recoveryAnswer !== undefined;
+
+  if (enrollRecovery && (
+    typeof recoveryQuestion !== "string" || recoveryQuestion.length > 120 ||
+    !recoveryQuestion.trim() || !validRecoveryAnswer(recoveryAnswer)
+  ))
+    return reply.code(400).send({ ok: false, error: "Enter a recovery question and answer." });
 
   if (!isvalidusername(username) || typeof password !== "string")
     return reply.code(400).send({
@@ -1286,11 +1312,20 @@ fastify.post("/api/accounts/register", async (req, reply) => {
         sessions: {},
         dms: Object.create(null),
       };
+      let recoveryCode;
+      if (enrollRecovery) {
+        recoveryCode = randomBytes(16).toString("hex");
+        user.recovery = {
+          question: recoveryQuestion.trim(),
+          answerHash: await hashpw(normalizeRecoveryAnswer(recoveryAnswer)),
+          codeHash: tokenkey(recoveryCode),
+        };
+      }
       const token = maketoken();
       user.sessions[tokenkey(token)] = { ip, createdAt: Date.now() };
       await writeuser(user);
       remembertoken(token, user.username);
-      return { token };
+      return { token, recoveryCode };
     });
   });
 
@@ -1305,7 +1340,61 @@ fastify.post("/api/accounts/register", async (req, reply) => {
     return reply
       .code(409)
       .send({ ok: false, error: "Username already taken." });
-  reply.send({ ok: true, token: result.token, username });
+  reply.send({ ok: true, token: result.token, username, recoveryCode: result.recoveryCode });
+});
+
+function recoveryCredentials(body) {
+  const { username, recoveryCode } = body || {};
+  if (!isvalidusername(username) || typeof recoveryCode !== "string" || recoveryCode.length > 64)
+    return null;
+  const code = recoveryCode.trim().toLowerCase();
+  return /^[a-f0-9]{32}$/.test(code) ? { lc: username.toLowerCase(), code } : null;
+}
+
+function invalidRecovery(reply) {
+  return reply.code(403).send({ ok: false, error: "The recovery details did not match." });
+}
+
+fastify.post("/api/accounts/recovery-question", async (req, reply) => {
+  const credentials = recoveryCredentials(req.body);
+  if (!credentials) return invalidRecovery(reply);
+  const { lc, code } = credentials;
+  const user = !deletingUsers.has(lc) && await readuser(lc);
+  if (!recoveryMatches(user?.recovery, code)) return invalidRecovery(reply);
+  return { ok: true, question: user.recovery.question };
+});
+
+fastify.post("/api/accounts/reset-password", async (req, reply) => {
+  const credentials = recoveryCredentials(req.body);
+  if (!credentials) return invalidRecovery(reply);
+  const { recoveryAnswer, password } = req.body;
+  if (!validRecoveryAnswer(recoveryAnswer) || typeof password !== "string" ||
+      password.length < MIN_PASSWORD_LENGTH || password.length > 128)
+    return reply.code(400).send({ ok: false, error: "Enter your recovery answer and a new password of 6–128 characters." });
+
+  const { lc, code } = credentials;
+  return withuserlock(lc, async () => {
+    const user = !deletingUsers.has(lc) && await readuser(lc);
+    if (!recoveryMatches(user?.recovery, code)) return invalidRecovery(reply);
+
+    // Only holders of a valid code can spend the account's guessing budget.
+    const rate = consumeRate(`recovery-answer:${lc}`, 5, 15 * 60_000);
+    if (!rate.allowed)
+      return reply.header("Retry-After", rate.retryAfter).code(429).send({
+        ok: false, error: `Too many attempts. Try again in ${rate.retryAfter}s.`,
+      });
+    if (!(await verifypw(normalizeRecoveryAnswer(recoveryAnswer), user.recovery.answerHash)))
+      return invalidRecovery(reply);
+
+    const recoveryCode = randomBytes(16).toString("hex");
+    const sessions = Object.keys(user.sessions || {});
+    user.passwordHash = await hashpw(password);
+    user.recovery.codeHash = tokenkey(recoveryCode);
+    user.sessions = {};
+    await writeuser(user, { durable: true });
+    for (const key of sessions) tokenindex.delete(key);
+    return { ok: true, recoveryCode };
+  });
 });
 
 fastify.post("/api/accounts/login", async (req, reply) => {
@@ -1558,6 +1647,39 @@ fastify.get("/api/dm/:recipient", async (req, reply) => {
   reply.send(after ? messagesAfter(msgs, after) : msgs);
 });
 
+fastify.get("/api/dm/:recipient/block", async (req, reply) => {
+  reply.header("Cache-Control", "no-store");
+  const me = await requireauth(req, reply);
+  if (!me) return;
+  const other = req.params.recipient.toLowerCase();
+  return { blocked: me.blockedUsers?.includes(other) ?? false };
+});
+
+fastify.post("/api/dm/:recipient/block", async (req, reply) => {
+  const me = await requireauth(req, reply);
+  if (!me) return;
+  const lc = me.username.toLowerCase();
+  const other = req.params.recipient.toLowerCase();
+  const { blocked } = req.body || {};
+  if (typeof blocked !== "boolean" || !isvalidusername(other) || other === lc)
+    return reply.code(400).send({ error: "Invalid block request." });
+
+  return withuserlocks(lc, other, async () => {
+    const user = await requireauth(req, reply);
+    if (!user) return;
+    if (blocked && (!usernames.has(other) || deletingUsers.has(other)))
+      return reply.code(404).send({ error: "User not found." });
+    const list = user.blockedUsers || [];
+    if (list.includes(other) !== blocked) {
+      user.blockedUsers = blocked
+        ? [...list, other]
+        : list.filter((name) => name !== other);
+      await writeuser(user);
+    }
+    return { blocked };
+  });
+});
+
 fastify.post("/api/dm/:recipient", async (req, reply) => {
   const me = await requireauth(req, reply);
   if (!me) return;
@@ -1593,6 +1715,11 @@ fastify.post("/api/dm/:recipient", async (req, reply) => {
       deletingUsers.has(recipientlower)
     )
       return false;
+    if (
+      sender.blockedUsers?.includes(recipientlower) ||
+      recipient.blockedUsers?.includes(senderlower)
+    )
+      return "blocked";
     const sent = sender.dms?.[recipientlower];
     const received = recipient.dms?.[senderlower];
     // Strictly increasing per conversation: same-millisecond sends must
@@ -1625,6 +1752,11 @@ fastify.post("/api/dm/:recipient", async (req, reply) => {
     return true;
   });
 
+  if (delivered === "blocked")
+    return reply.code(403).send({
+      ok: false,
+      error: "Direct messages are unavailable for this conversation.",
+    });
   if (!delivered)
     return reply.code(409).send({
       ok: false,

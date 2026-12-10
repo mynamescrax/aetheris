@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="stylesheet" href="./css/themes.css?v=20261101.1" />
     <script src="./js/theme.js?v=20261101.1"></script>
-    <link rel="stylesheet" href="./css/chat-extras.css?v=20261106.1" />
+    <link rel="stylesheet" href="./css/chat-extras.css?v=20261210.1" />
     <title>Aetheris DMs</title>
     <style>
       *,
@@ -34,7 +34,11 @@
         gap: 10px;
         padding: 18px 16px;
         height: 100%;
-        justify-content: center;
+        justify-content: safe center;
+        overflow-y: auto;
+      }
+      #auth > * {
+        flex-shrink: 0;
       }
       .auth-title {
         font-size: 15px;
@@ -667,11 +671,17 @@
         />
       </div>
       <div id="confirm-password-wrap" hidden><div class="fi"><input id="f-confirm" type="password" aria-label="Confirm password" placeholder="Confirm password" autocomplete="new-password" maxlength="128" /></div></div>
+      <div id="recovery-setup" hidden>
+        <div class="fi"><input id="f-recovery-question" aria-label="Recovery question" maxlength="120" placeholder="Recovery question" /></div>
+        <div class="fi"><input id="f-recovery-answer" type="password" aria-label="Recovery answer" maxlength="128" autocomplete="off" placeholder="Recovery answer" /></div>
+        <p>Save your recovery code after signup. You'll need it and your answer to reset your password.</p>
+      </div>
       <div id="auth-err" class="auth-err" role="alert"></div>
       <button type="button" id="auth-resume" hidden onclick="resumesession()">Retry saved session</button>
       <button class="abtn" id="auth-submit" onclick="submitauth()">
         Log in
       </button>
+      <button type="button" class="abtn" id="auth-recover" onclick="openrecovery()">Forgot password?</button>
     </div>
 
     <div id="app">
@@ -710,6 +720,14 @@
             <div class="mc-head-title" id="chat-name">—</div>
             <div class="mc-head-sub" id="chat-sub"></div>
           </div>
+          <button
+            type="button"
+            class="ib"
+            id="chat-block-btn"
+            style="display: none; width: auto; padding: 0 8px"
+          >
+            Block
+          </button>
           <button
             class="ib"
             id="chat-members-btn"
@@ -767,8 +785,8 @@
       </div>
     </div>
 
-    <script src="./js/dm-shared.js?v=20261106.3"></script>
-    <script src="./js/dm-ui.js?v=20261127.2"></script>
+    <script src="./js/dm-shared.js?v=20261210.2"></script>
+    <script src="./js/dm-ui.js?v=20261210.1"></script>
     <script>
       function showview(chat) {
         document.getElementById("view-inbox").style.display = chat

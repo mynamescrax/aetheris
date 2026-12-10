@@ -290,6 +290,67 @@ test("simultaneous registrations cannot create two accounts for one device", asy
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
 });
 
+test("password recovery requires the code and answer, consumes the code, and revokes sessions", async () => {
+  const username = "RecoveryTest";
+  const password = "original-test-password";
+  const question = "What was my first dog's name?";
+  const answer = "Billy Bob";
+  const post = (route, body) => api("/api/accounts/" + route, {
+    method: "POST",
+    headers: { ...headers(), "X-Forwarded-For": "198.51.100.83" },
+    body: JSON.stringify(body),
+  });
+  const registered = await post("register", {
+    username, password, deviceId: device(), recoveryQuestion: question, recoveryAnswer: answer,
+  });
+  assert.equal(registered.status, 200);
+  const { recoveryCode, token } = registered.data;
+  assert.match(recoveryCode, /^[a-f0-9]{32}$/);
+  const stored = readFileSync(join(runtime, "database", "recoverytest.json"), "utf8");
+  assert.ok(!stored.includes(recoveryCode) && !stored.includes(answer));
+  const credentials = { username, recoveryCode };
+  assert.equal((await post("recovery-question", { ...credentials, recoveryCode: "1".repeat(32) })).status, 403);
+  assert.equal((await post("recovery-question", credentials)).data.question, question);
+
+  const reset = { ...credentials, recoveryAnswer: " billy bob ", password: "new-test-password" };
+  assert.equal((await post("reset-password", { ...reset, recoveryAnswer: "wrong" })).status, 403);
+  const results = await Promise.all([post("reset-password", reset), post("reset-password", reset)]);
+  assert.deepEqual(results.map((result) => result.status).sort(), [200, 403]);
+  const replacement = results.find((result) => result.status === 200).data.recoveryCode;
+  assert.match(replacement, /^[a-f0-9]{32}$/);
+  assert.notEqual(replacement, recoveryCode);
+  assert.equal((await post("recovery-question", { username, recoveryCode: replacement })).data.question, question);
+  assert.equal((await api("/api/accounts/me", { headers: headers(token) })).status, 401);
+  assert.equal((await post("login", { username, password })).status, 401);
+  assert.equal((await post("login", { username, password: reset.password })).status, 200);
+});
+
+test("DM blocks are private, persistent, and prevent sends in both directions", async () => {
+  const a = await register("BlockTestA", device(), "198.51.100.82");
+  const b = await register("BlockTestB", device(), "198.51.100.82");
+  const aHeaders = headers(a.data.token);
+  const bHeaders = headers(b.data.token);
+  const blockPath = "/api/dm/BlockTestB/block";
+  const post = (path, requestHeaders, body) =>
+    api(path, { method: "POST", headers: requestHeaders, body: JSON.stringify(body) });
+
+  assert.equal((await api(blockPath)).status, 401);
+  assert.equal((await api(blockPath, { headers: aHeaders })).data.blocked, false);
+  assert.equal((await post(blockPath, aHeaders, { blocked: "true" })).status, 400);
+  assert.equal((await post("/api/dm/BlockTestB", aHeaders, { message: "Earlier message" })).status, 200);
+  assert.equal((await post(blockPath, aHeaders, { blocked: true })).data.blocked, true);
+  const stored = JSON.parse(readFileSync(join(runtime, "database", "blocktesta.json")));
+  assert.deepEqual(stored.blockedUsers, ["blocktestb"]);
+  assert.equal((await api(blockPath, { headers: aHeaders })).data.blocked, true);
+  assert.equal((await api("/api/dm/BlockTestA/block", { headers: bHeaders })).data.blocked, false);
+  assert.equal((await post("/api/dm/BlockTestB", aHeaders, { message: "Blocked send" })).status, 403);
+  assert.equal((await post("/api/dm/BlockTestA", bHeaders, { message: "Blocked reply" })).status, 403);
+  const history = await api("/api/dm/BlockTestA", { headers: bHeaders });
+  assert.deepEqual(history.data.map((message) => message.message), ["Earlier message"]);
+  assert.equal((await post(blockPath, aHeaders, { blocked: false })).data.blocked, false);
+  assert.equal((await post("/api/dm/BlockTestA", bHeaders, { message: "After unblock" })).status, 200);
+});
+
 test("concurrent DMs are retained and timestamps are strictly increasing", async () => {
   const results = await Promise.all(
     Array.from({ length: 16 }, (_, i) =>

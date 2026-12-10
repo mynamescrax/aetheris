@@ -103,6 +103,7 @@ echo "-> Installing and verifying staged release..."
         pnpm check
         pnpm test
     fi
+    pnpm pack:public public
     # Freeze PORT in the installed file; a systemd restart may not have the
     # deploy shell's environment. Validate the exact bytes we will install.
     sed 's/{$AETHERIS_PORT:8080}/'"$PORT"'/g' Caddyfile > Caddyfile.rendered

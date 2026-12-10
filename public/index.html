@@ -141,6 +141,42 @@
     </script>
 
     <style>
+      #first-visit-shop {
+        position: fixed;
+        inset: 0;
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        padding: clamp(24px, 7vw, 100px);
+        border: 0;
+        overflow: auto;
+        background: #f3efe3;
+        color: #242d23;
+        color-scheme: light;
+        font: 16px/1.5 Georgia, serif;
+      }
+
+      #first-visit-shop header {
+        padding-bottom: 16px;
+        border-bottom: 1px solid #939882;
+        font-weight: bold;
+      }
+
+      #first-visit-shop section {
+        max-width: 720px;
+        margin: clamp(36px, 10vh, 120px) auto;
+      }
+
+      #first-visit-shop h1 {
+        margin: 0 0 24px;
+        color: inherit;
+        font: 400 clamp(44px, 9vw, 110px)/0.95 Georgia, serif;
+        letter-spacing: -0.055em;
+      }
+
       body:focus,
       #mainframe:focus,
       iframe:focus,
@@ -329,6 +365,31 @@
   </head>
 
   <body class="app-mode">
+    <dialog id="first-visit-shop" aria-labelledby="first-visit-title">
+      <header>Fieldmark Stationery</header>
+      <section>
+        <h1 id="first-visit-title">Paper goods for everyday use.</h1>
+        <p>Lay-flat notebooks, writing paper, and illustrated postcards.</p>
+      </section>
+    </dialog>
+    <script>
+      (function () {
+        var storage = Aetheris.storage;
+        var key = "aetheris-first-visit-seen";
+        var shop = document.getElementById("first-visit-shop");
+        if (storage.getItem(key) || typeof shop.showModal !== "function") return;
+
+        shop.addEventListener("close", function () {
+          storage.setItem(key, "1");
+        }, { once: true });
+        shop.showModal();
+        requestAnimationFrame(function () {
+          setTimeout(function () {
+            if (shop.open) shop.close();
+          }, 1000);
+        });
+      })();
+    </script>
     <div id="status-toast" role="status">
       <div id="status-toast-title">Aetheris</div>
       <div id="status-toast-body">ready!</div>

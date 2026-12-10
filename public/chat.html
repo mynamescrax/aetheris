@@ -14,8 +14,8 @@
     <link rel="stylesheet" href="./css/themes.css?v=20261101.1" />
     <link rel="stylesheet" href="./css/nav.css?v=20261102.1" />
     <link rel="stylesheet" href="./css/chat.css?v=20260907.1" />
-    <link rel="stylesheet" href="./css/chat-extras.css?v=20261106.1" />
-    <link rel="stylesheet" href="./css/chat-account.css?v=20261106.1" />
+    <link rel="stylesheet" href="./css/chat-extras.css?v=20261210.1" />
+    <link rel="stylesheet" href="./css/chat-account.css?v=20261210.1" />
     <script src="./js/theme.js?v=20261101.1"></script>
     <script src="register-sw.js?v=20260907.1" defer></script>
     <script defer src="./js/preload.js?v=20261122.1"></script>
@@ -85,6 +85,13 @@
           <label class="auth-label" for="f-confirm">Confirm password</label>
           <div class="fi"><input id="f-confirm" type="password" aria-label="Confirm password" autocomplete="new-password" maxlength="128" placeholder="Enter your password again" /></div>
         </div>
+        <div id="recovery-setup" hidden>
+          <label class="auth-label" for="f-recovery-question">Recovery question</label>
+          <div class="fi"><input id="f-recovery-question" maxlength="120" placeholder="What was my first dog's name?" /></div>
+          <label class="auth-label" for="f-recovery-answer">Recovery answer</label>
+          <div class="fi"><input id="f-recovery-answer" type="password" maxlength="128" autocomplete="off" /></div>
+          <p class="auth-help">Save the one-time code you receive after signup. You'll need it and your answer to reset your password.</p>
+        </div>
         <p class="auth-help" id="auth-help">Use the username you registered with.</p>
         <label class="keep-row">
           <input type="checkbox" id="keep-chk" /> Keep me logged in</label
@@ -94,7 +101,7 @@
         <button class="abtn" id="auth-submit" onclick="submitauth()">
           Log in
         </button>
-        <p class="auth-help">No email required. Keep your password safe; email recovery isn’t available.</p>
+        <button type="button" class="abtn" id="auth-recover" onclick="openrecovery()">Forgot password?</button>
       </div>
     </div>
 
@@ -176,6 +183,14 @@
                 <div class="tg-chat-name" id="chat-name">—</div>
                 <div class="tg-chat-sub" id="chat-sub"></div>
               </div>
+              <button
+                type="button"
+                class="ib"
+                id="chat-block-btn"
+                style="display: none; width: auto; padding: 0 8px"
+              >
+                Block
+              </button>
               <button
                 type="button"
                 class="ib"
@@ -274,8 +289,8 @@
       </div>
     </dialog>
 
-    <script src="./js/dm-shared.js?v=20261106.3"></script>
-    <script src="./js/dm-ui.js?v=20261127.2"></script>
+    <script src="./js/dm-shared.js?v=20261210.2"></script>
+    <script src="./js/dm-ui.js?v=20261210.1"></script>
     <script src="./js/chat.js?v=20261106.1"></script>
   </body>
 </html>

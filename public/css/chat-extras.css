@@ -105,3 +105,44 @@
   font-size: 12px;
   margin: 8px 0 0;
 }
+.dm-recovery-dialog {
+  box-sizing: border-box;
+  width: min(390px, calc(100% - 32px));
+  max-height: 90vh;
+  overflow: auto;
+  border: 1px solid var(--border-strong, #45454e);
+  border-radius: 12px;
+  padding: 20px;
+  background: var(--navbar, #141416);
+  color: #f0eef2;
+  color-scheme: dark;
+}
+
+.dm-recovery-dialog::backdrop {
+  background: #000a;
+}
+
+.dm-recovery-dialog form,
+.dm-recovery-dialog fieldset:not([hidden]) {
+  display: grid;
+  gap: 10px;
+}
+
+.dm-recovery-dialog fieldset {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+
+.dm-recovery-dialog h2,
+.dm-recovery-dialog p {
+  margin: 0;
+}
+
+.dm-recovery-dialog [role="alert"] {
+  color: #fca5a5;
+}
+
+.dm-recovery-dialog [role="alert"]:empty {
+  display: none;
+}

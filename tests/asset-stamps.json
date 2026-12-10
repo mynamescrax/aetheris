@@ -8,12 +8,12 @@
     "hash": "6498489c18adf80a"
   },
   "css/chat-account.css": {
-    "stamp": "20261106.1",
-    "hash": "fdaf38047eb411e5"
+    "stamp": "20261210.1",
+    "hash": "0a3bbeeddaaec884"
   },
   "css/chat-extras.css": {
-    "stamp": "20261106.1",
-    "hash": "dfb7b8ae11891c3b"
+    "stamp": "20261210.1",
+    "hash": "b36806880bc71b62"
   },
   "css/chat-notifications.css": {
     "stamp": "20261115.1",
@@ -88,12 +88,12 @@
     "hash": "593b26fc5fd2ee10"
   },
   "js/dm-shared.js": {
-    "stamp": "20261106.3",
-    "hash": "cedf8d3cbb8daf46"
+    "stamp": "20261210.2",
+    "hash": "0a86e7fd2a64d973"
   },
   "js/dm-ui.js": {
-    "stamp": "20261127.2",
-    "hash": "2b3e214a1863282b"
+    "stamp": "20261210.1",
+    "hash": "af58eca43df15b8c"
   },
   "js/games.js": {
     "stamp": "20261127.1",

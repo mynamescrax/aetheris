@@ -73,9 +73,17 @@ test("chat registration blocks password mismatches before sending credentials", 
   assert.match(element("auth-err").textContent, /match/);
   element("f-confirm").value = "test-password";
   await context.submitauth();
+  assert.equal(calls.length, 0);
+  assert.match(element("auth-err").textContent, /recovery question/);
+  element("f-recovery-question").value = "What was my first dog's name?";
+  element("f-recovery-answer").value = "Billy Bob";
+  await context.submitauth();
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, "/api/accounts/register");
   assert.equal(calls[0].body.deviceId, "a".repeat(64));
+  assert.equal(calls[0].body.recoveryQuestion, "What was my first dog's name?");
+  assert.equal(calls[0].body.recoveryAnswer, "Billy Bob");
+  assert.equal(element("f-recovery-answer").value, "");
   assert.equal(element("f-confirm").value, "");
   assert.equal(element("f-pass").value, "");
 });

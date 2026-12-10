@@ -329,6 +329,9 @@ function openconvo(key, display) {
   setchatstatus(isgroupkey(key) ? "group chat" : "", false);
   var membersbtn = document.getElementById("chat-members-btn");
   if (membersbtn) membersbtn.style.display = isgroupkey(key) ? "" : "none";
+  var blockbtn = document.getElementById("chat-block-btn");
+  blockbtn.style.display = "none";
+  if (!isgroupkey(key)) updateblock();
   dmel("msgs").replaceChildren();
   dmel("list")
     .querySelectorAll("." + dmui.inbox.item)
@@ -471,6 +474,37 @@ function makemsgel(msg) {
     (mine ? '<span class="' + p + '-tick" title="Sent">\u2713</span>' : "") +
     "</div>";
   return w;
+}
+
+async function updateblock(blocked) {
+  var key = activeconvo,
+    token = authtoken,
+    version = conversationVersion,
+    button = document.getElementById("chat-block-btn");
+  var changing = typeof blocked === "boolean";
+  button.disabled = true;
+  try {
+    var response = await fetch(convopath(key) + "/block", {
+      method: changing ? "POST" : "GET",
+      headers: authheaders(token, changing),
+      body: changing ? JSON.stringify({ blocked: blocked }) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+    var result = await response.json();
+    if (token !== authtoken || version !== conversationVersion || key !== activeconvo) return;
+    if (!response.ok) throw new Error(result.error);
+    button.textContent = result.blocked ? "Unblock" : "Block";
+    button.onclick = function () {
+      updateblock(!result.blocked);
+    };
+    button.style.display = "";
+  } catch (error) {
+    if (changing && token === authtoken && version === conversationVersion && key === activeconvo)
+      alert(error.message || "Couldn't update the block.");
+  } finally {
+    if (token === authtoken && version === conversationVersion && key === activeconvo)
+      button.disabled = false;
+  }
 }
 
 async function senddm() {
