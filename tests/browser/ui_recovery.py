@@ -4,7 +4,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
 PUBLIC = Path(__file__).resolve().parents[2] / "public"
-SCRIPTS = {"site.js", "dm-shared.js", "dm-ui.js", "chat.js", "chat-notifications.js", "movie-sources.js", "movies-ui.js", "ai.js"}
+SCRIPTS = {"site-core.js", "dm-shared.js", "dm-ui.js", "chat.js", "chat-notifications.js", "movie-sources.js", "movies-ui.js", "ai.js"}
 
 
 def open_page(browser, name, api, setup="", fragment=""):

@@ -1623,7 +1623,7 @@ const DM_MAX = 500;
 const presence = createPresence();
 const groups = await createGroupStore(join(dbdir, "groups"));
 
-// any authenticated API request (chat polling, site.js heartbeat) counts
+// any authenticated API request (chat polling, site-core.js heartbeat) counts
 function markpresence(req) {
   const token = gettoken(req);
   const account = token ? tokenlookup(token) : null;
@@ -1865,7 +1865,7 @@ fastify.get("/api/presence", async (req, reply) => {
   reply.send({ ok: true, users });
 });
 
-// heartbeat from site.js; the onRequest hook records it
+// heartbeat from site-core.js; the onRequest hook records it
 fastify.post("/api/presence", async (req, reply) => {
   if (!(await requireauth(req, reply))) return;
   reply.send({ ok: true });

@@ -225,7 +225,7 @@ function helpers(initial = {}, blocked = false) {
   context.addEventListener = () => {};
   context.innerHeight = 1180;
   vm.runInNewContext(
-    fs.readFileSync(new URL("../public/js/site.js", import.meta.url), "utf8"),
+    fs.readFileSync(new URL("../public/js/site-core.js", import.meta.url), "utf8"),
     context,
   );
   return context.Aetheris;

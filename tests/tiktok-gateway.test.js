@@ -59,7 +59,7 @@ test("a dedicated TikTok origin serves no site pages/APIs and redirects legacy r
   });
   const base = `http://127.0.0.1:${server.address().port}`;
   const relay = { host: "t.example.test" }, main = { host: "site.example.test" };
-  for (const path of ["/api/accounts/me", "/chat.html", "/js/site.js", "/movie-proxy", "/tiktok-config.js"]) {
+  for (const path of ["/api/accounts/me", "/chat.html", "/js/site-core.js", "/movie-proxy", "/tiktok-config.js"]) {
     const response = await fetchHost(base + path, { headers: relay });
     assert.equal(response.status, 404, path);
     await response.text();
@@ -354,7 +354,7 @@ test("the site exposes TikTok as a nav page and a catalog card", () => {
   assert.match(nav, /data-page="tiktok"/);
   assert.match(nav, /assets\/images\/tiktok\.webp/);
 
-  const sitejs = site("js/site.js");
+  const sitejs = site("js/site-core.js");
   assert.match(sitejs, /tiktok: "tiktok\.html"/);
 
   const page = site("tiktok.html");

@@ -34,7 +34,7 @@ const sources = [
 ];
 const skipdirs = new Set(["node_modules", "assets", "vendor", ".git"]);
 
-// "./js/site.js?v=20261101.1", "/css/nav.css?v=1", "js/x.js?v=2". The
+// "./js/site-core.js?v=20261101.1", "/css/nav.css?v=1", "js/x.js?v=2". The
 // lookbehind skips the same path on another host (cdn.example/js/x.js?v=1).
 const stamped =
   /(?<![\w./-])((?:\.{0,2}\/)?)((?:css|js)\/[\w./-]+?\.(?:css|js))\?v=([\w.-]+)/g;
@@ -59,7 +59,7 @@ function sourcefiles() {
   return sources.flatMap((source) => walk(join(root, source), []));
 }
 
-// asset ("js/site.js") -> stamp -> files that load it with that stamp
+// asset ("js/site-core.js") -> stamp -> files that load it with that stamp
 function scan() {
   const refs = new Map();
   for (const file of sourcefiles()) {
