@@ -290,6 +290,9 @@
     );
     if (!url) url = "https://classroom.google.com/";
     try {
+      window.top.dispatchEvent(new Event("aetheris-quick-exit"));
+    } catch (_) {}
+    try {
       window.top.location.replace(url);
     } catch (_) {
       location.replace(url);

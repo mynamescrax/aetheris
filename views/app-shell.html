@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <script src="./js/site.js?v=20261201.1"></script>
+    <script src="./js/site.js?v=20261210.1"></script>
     <script src="./js/chat-notifications.js?v=20261115.1"></script>
     <script defer src="./js/tutorial.js?v=20261210.1"></script>
     <meta charset="utf-8" />
@@ -920,6 +920,19 @@
           window.visualViewport.addEventListener("resize", resize);
         resize();
       })();
+
+      function confirmClose(event) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+
+      window.addEventListener("beforeunload", confirmClose);
+      window.addEventListener("aetheris-quick-exit", function () {
+        window.removeEventListener("beforeunload", confirmClose);
+        setTimeout(function () {
+          window.addEventListener("beforeunload", confirmClose);
+        }, 1000);
+      });
 
       // panic key for the shell; framed pages get it from preload.js / sw.js
       document.addEventListener(
