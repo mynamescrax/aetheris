@@ -6,34 +6,21 @@
     <script defer src="./js/tutorial.js?v=20261210.1"></script>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Aetheris | Browser Games, Apps, Chat and AI</title>
+    <title>Fieldmark Stationery | Paper Goods</title>
     <meta
       name="description"
-      content="Play browser games and explore web apps, chat, and AI tools on Aetheris."
+      content="Fieldmark Stationery offers lay-flat notebooks, writing paper, and illustrated postcards."
     />
-    <link
-      rel="shortcut icon"
-      href="./assets/images/icon.png"
-      type="image/png"
-    />
+    <noscript>
+      <style>
+        body > :not(#first-visit-shop) {
+          display: none !important;
+        }
+      </style>
+    </noscript>
 
     <script>
       (function () {
-        var title = Aetheris.storage.getItem("tabName") || "Google";
-        var icon =
-          Aetheris.storage.getItem("tabIcon") ||
-          "https://www.google.com/favicon.ico";
-        document.title = title;
-        if (icon) {
-          var link = document.querySelector('link[rel*="icon"]');
-          if (!link) {
-            link = document.createElement("link");
-            link.rel = "icon";
-            document.head.appendChild(link);
-          }
-          link.href = icon;
-        }
-
         // An explicit choice in settings wins; low-memory devices only default on.
         var perfsaved = Aetheris.storage.getItem("performanceMode");
         var lowmem = navigator.deviceMemory && navigator.deviceMemory <= 2;
@@ -365,7 +352,7 @@
   </head>
 
   <body class="app-mode">
-    <dialog id="first-visit-shop" aria-labelledby="first-visit-title">
+    <dialog id="first-visit-shop" aria-labelledby="first-visit-title" open>
       <header>Fieldmark Stationery</header>
       <section>
         <h1 id="first-visit-title">Paper goods for everyday use.</h1>
@@ -373,22 +360,31 @@
       </section>
     </dialog>
     <script>
-      (function () {
+      var firstVisitPending = false;
+      var firstVisitReady = new Promise(function (resolve) {
         var storage = Aetheris.storage;
         var key = "aetheris-first-visit-seen";
         var shop = document.getElementById("first-visit-shop");
-        if (storage.getItem(key) || typeof shop.showModal !== "function") return;
+        shop.removeAttribute("open");
+        if (storage.getItem(key) || typeof shop.showModal !== "function") {
+          resolve();
+          return;
+        }
 
-        shop.addEventListener("close", function () {
-          storage.setItem(key, "1");
-        }, { once: true });
+        firstVisitPending = true;
+        shop.addEventListener("cancel", function (event) {
+          event.preventDefault();
+        });
         shop.showModal();
         requestAnimationFrame(function () {
           setTimeout(function () {
-            if (shop.open) shop.close();
+            shop.close();
+            storage.setItem(key, "1");
+            firstVisitPending = false;
+            resolve();
           }, 1000);
         });
-      })();
+      });
     </script>
     <div id="status-toast" role="status">
       <div id="status-toast-title">Aetheris</div>
@@ -658,6 +654,7 @@
       }
 
       function gopage(value, fromHistory) {
+        if (firstVisitPending) return;
         var route = Aetheris.parseRoute(value) || Aetheris.parseRoute("home");
         if (route.name === "chat") chatbadge(0);
         updateActiveNav(
@@ -724,14 +721,23 @@
           document.body.classList.remove("backup-open");
         } catch (_) {}
       });
-      // The frame has no src in the markup, so a deep link like /#games loads
-      // only that page instead of fetching home.html first.
-      var initialRoute =
-        Aetheris.parseRoute(location.hash.slice(1) || "home") ||
-        Aetheris.parseRoute("home");
-      requestedUrl = initialRoute.url;
-      mainframe.src = initialRoute.url;
-      gopage(location.hash.slice(1) || "home", true);
+      firstVisitReady.then(function () {
+        document.title = Aetheris.storage.getItem("tabName") || "Google";
+        document.querySelector('meta[name="description"]').content =
+          "Play browser games and explore web apps, chat, and AI tools on Aetheris.";
+        var icon = document.createElement("link");
+        icon.rel = "icon";
+        icon.href = Aetheris.storage.getItem("tabIcon") || "https://www.google.com/favicon.ico";
+        document.head.appendChild(icon);
+
+        // The frame has no src until the intro ends. A deep link loads its
+        // own route directly, without requesting the homepage.
+        var initialRoute = Aetheris.parseRoute(location.hash.slice(1)) ||
+          Aetheris.parseRoute("home");
+        requestedUrl = initialRoute.url;
+        mainframe.src = initialRoute.url;
+        gopage(initialRoute.route, true);
+      });
 
 
       document.querySelectorAll(".navitem a, .logo a").forEach(function (el) {
