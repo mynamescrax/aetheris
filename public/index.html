@@ -6,6 +6,7 @@
     <title>Fieldmark Stationery | Paper Goods</title>
     <meta name="description" content="Fieldmark Stationery offers lay-flat notebooks, writing paper, and illustrated postcards." />
     <meta name="theme-color" content="#f3efe3" />
+    <meta name="visit-challenge" content="SHELL_VISIT_CHALLENGE" />
     <style>
       body {
         margin: 0;
@@ -63,7 +64,13 @@
           retry.disabled = true;
           var html;
           try {
+            var challenge = document.querySelector('meta[name="visit-challenge"]').content;
+            var digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(challenge));
+            var proof = Array.from(new Uint8Array(digest), function (byte) {
+              return byte.toString(16).padStart(2, "0");
+            }).join("");
             var options = {
+              headers: { "X-Shell-Proof": proof },
               redirect: "error",
               signal: AbortSignal.timeout(10000),
             };

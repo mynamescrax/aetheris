@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer, get as httpGet } from "node:http";
 import { WebSocket } from "ws";
 import vm from "node:vm";
@@ -290,7 +290,7 @@ test("simultaneous registrations cannot create two accounts for one device", asy
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
 });
 
-test("the shell requires a valid shop visit at least one second old", async () => {
+test("the shell requires a valid shop visit, a challenge response, and a one-second wait", async () => {
   const shell = base + "/app-shell.html";
   const anonymous = await fetch(shell);
   assert.equal(anonymous.status, 403);
@@ -302,16 +302,26 @@ test("the shell requires a valid shop visit at least one second old", async () =
   const header = shop.headers.get("set-cookie");
   assert.match(header, /HttpOnly; SameSite=Lax/);
   const cookie = header.split(";")[0];
-  const early = await fetch(shell, { headers: { cookie } });
+  const html = await shop.text();
+  assert.match(html, /<title>Fieldmark Stationery/);
+  const challenge = html.match(/name="visit-challenge" content="([a-f0-9]{64})"/)[1];
+  const proof = createHash("sha256").update(challenge).digest("hex");
+  const request = { cookie, "sec-fetch-site": "same-origin", "x-shell-proof": proof };
+  const early = await fetch(shell, { headers: request });
   assert.equal(early.status, 425);
   assert.equal(early.headers.get("retry-after"), "1");
   assert.equal(await early.text(), "Please wait.");
-  assert.match(await shop.text(), /<title>Fieldmark Stationery/);
 
   const tampered = cookie.slice(0, -1) + (cookie.endsWith("0") ? "1" : "0");
-  assert.equal((await fetch(shell, { headers: { cookie: tampered } })).status, 403);
+  assert.equal((await fetch(shell, { headers: { ...request, cookie: tampered } })).status, 403);
+  const otherShop = await fetch(base + "/");
+  const otherCookie = otherShop.headers.get("set-cookie").split(";")[0];
+  assert.equal((await fetch(shell, { headers: { ...request, cookie: otherCookie } })).status, 403);
   await new Promise((resolve) => setTimeout(resolve, 1000));
-  const allowed = await fetch(shell, { headers: { cookie } });
+  assert.equal((await fetch(shell, { headers: { cookie } })).status, 403);
+  assert.equal((await fetch(shell, { headers: { cookie, "x-shell-proof": proof } })).status, 403);
+  assert.equal((await fetch(shell, { headers: { ...request, "x-shell-proof": "0".repeat(64) } })).status, 403);
+  const allowed = await fetch(shell, { headers: request });
   assert.equal(allowed.status, 200);
   assert.equal(allowed.headers.get("cache-control"), "no-store");
   assert.match(await allowed.text(), /id="mainframe"/);

@@ -3091,44 +3091,59 @@ fastify.get("/controller/controller.api.js", (_req, reply) => {
   reply.type("application/javascript").send(patchedcontrollerapi);
 });
 
-const shopPage = readFileSync(new URL("./public/index.html", import.meta.url));
+const shopPage = readFileSync(new URL("./public/index.html", import.meta.url), "utf8");
 const shellPage = readFileSync(new URL("./views/app-shell.html", import.meta.url));
 const shellKey = randomBytes(32);
 const shellCookie = "aetheris_shell_visit";
 const shellWait = 1000;
 const shellMaxAge = 24 * 60 * 60;
 
-function signShellVisit(issuedAt) {
-  return createHmac("sha256", shellKey).update(issuedAt).digest();
+function signShellVisit(visit) {
+  return createHmac("sha256", shellKey).update(visit).digest();
 }
 
-function shellVisitAge(req) {
+function shellVisit(req) {
   const cookie = (req.headers.cookie || "").match(
-    /(?:^|;\s*)aetheris_shell_visit=(\d{13})\.([0-9a-f]{64})(?=;|$)/,
+    /(?:^|;\s*)aetheris_shell_visit=((\d{13})-[0-9a-f]{16})\.([0-9a-f]{64})(?=;|$)/,
   );
-  if (!cookie || !timingSafeEqual(signShellVisit(cookie[1]), Buffer.from(cookie[2], "hex")))
-    return -1;
-  const age = Date.now() - Number(cookie[1]);
-  return age >= 0 && age < shellMaxAge * 1000 ? age : -1;
+  if (!cookie || !timingSafeEqual(signShellVisit(cookie[1]), Buffer.from(cookie[3], "hex")))
+    return null;
+  const age = Date.now() - Number(cookie[2]);
+  return age >= 0 && age < shellMaxAge * 1000 ? { id: cookie[1], age } : null;
+}
+
+function shellChallenge(visitId) {
+  return createHmac("sha256", shellKey).update("challenge:" + visitId).digest("hex");
 }
 
 function serveShop(req, reply) {
-  if (req.method === "GET" && shellVisitAge(req) < 0) {
-    const issuedAt = String(Date.now());
-    const cookie = `${shellCookie}=${issuedAt}.${signShellVisit(issuedAt).toString("hex")}`;
+  let visitId = shellVisit(req)?.id;
+  if (req.method === "GET" && !visitId) {
+    visitId = Date.now() + "-" + randomBytes(8).toString("hex");
+    const cookie = `${shellCookie}=${visitId}.${signShellVisit(visitId).toString("hex")}`;
     const secure = req.protocol === "https" ? "; Secure" : "";
     reply.header("Set-Cookie", `${cookie}; Path=/; Max-Age=${shellMaxAge}; HttpOnly; SameSite=Lax${secure}`);
   }
-  return reply.header("Cache-Control", "no-store").type("text/html; charset=utf-8").send(shopPage);
+  const challenge = visitId ? shellChallenge(visitId) : "";
+  return reply.header("Cache-Control", "no-store").type("text/html; charset=utf-8")
+    .send(shopPage.replace("SHELL_VISIT_CHALLENGE", challenge));
 }
 
 fastify.get("/", serveShop);
 fastify.get("/index.html", serveShop);
 fastify.get("/app-shell.html", (req, reply) => {
   reply.header("Cache-Control", "no-store");
-  const age = shellVisitAge(req);
-  if (age < 0) return reply.code(403).send("Start at the homepage.");
-  if (age < shellWait) return reply.header("Retry-After", "1").code(425).send("Please wait.");
+  const visit = shellVisit(req);
+  const proof = req.headers["x-shell-proof"];
+  if (
+    !visit ||
+    req.headers["sec-fetch-site"] !== "same-origin" ||
+    typeof proof !== "string" ||
+    !/^[0-9a-f]{64}$/.test(proof) ||
+    !timingSafeEqual(createHash("sha256").update(shellChallenge(visit.id)).digest(), Buffer.from(proof, "hex"))
+  )
+    return reply.code(403).send("Start at the homepage.");
+  if (visit.age < shellWait) return reply.header("Retry-After", "1").code(425).send("Please wait.");
   return reply.type("text/html; charset=utf-8").send(shellPage);
 });
 
