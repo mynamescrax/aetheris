@@ -3102,14 +3102,21 @@ function signShellVisit(visit) {
   return createHmac("sha256", shellKey).update(visit).digest();
 }
 
-function shellVisit(req) {
-  const cookie = (req.headers.cookie || "").match(
-    /(?:^|;\s*)aetheris_shell_visit=((\d{13})-[0-9a-f]{16})\.([0-9a-f]{64})(?=;|$)/,
-  );
-  if (!cookie || !timingSafeEqual(signShellVisit(cookie[1]), Buffer.from(cookie[3], "hex")))
+function parseShellVisit(token) {
+  const match = /^(\d{13}-[0-9a-f]{16})\.([0-9a-f]{64})$/.exec(token || "");
+  if (!match || !timingSafeEqual(signShellVisit(match[1]), Buffer.from(match[2], "hex")))
     return null;
-  const age = Date.now() - Number(cookie[2]);
-  return age >= 0 && age < shellMaxAge * 1000 ? { id: cookie[1], age } : null;
+  const age = Date.now() - Number(match[1].slice(0, 13));
+  return age >= 0 && age < shellMaxAge * 1000 ? { id: match[1], age } : null;
+}
+
+function shellVisit(req) {
+  const cookie = /(?:^|;\s*)aetheris_shell_visit=([^;]+)/.exec(req.headers.cookie || "");
+  return parseShellVisit(cookie?.[1]);
+}
+
+function bunnyDelivery(req) {
+  return req.headers.host === "144.91.64.65" && req.headers["x-aetheris-delivery"] === "bunny";
 }
 
 function shellChallenge(visitId) {
@@ -3117,27 +3124,27 @@ function shellChallenge(visitId) {
 }
 
 function serveShop(req, reply) {
-  let visitId = shellVisit(req)?.id;
+  const bunny = bunnyDelivery(req);
+  let visitId = bunny ? null : shellVisit(req)?.id;
+  let ticket;
   if (req.method === "GET" && !visitId) {
     visitId = Date.now() + "-" + randomBytes(8).toString("hex");
-    const cookie = `${shellCookie}=${visitId}.${signShellVisit(visitId).toString("hex")}`;
-    const secure = req.protocol === "https" ? "; Secure" : "";
-    reply.header("Set-Cookie", `${cookie}; Path=/; Max-Age=${shellMaxAge}; HttpOnly; SameSite=Lax${secure}`);
+    ticket = `${visitId}.${signShellVisit(visitId).toString("hex")}`;
+    if (!bunny) {
+      const secure = req.protocol === "https" ? "; Secure" : "";
+      reply.header("Set-Cookie", `${shellCookie}=${ticket}; Path=/; Max-Age=${shellMaxAge}; HttpOnly; SameSite=Lax${secure}`);
+    }
   }
-  const challenge = visitId ? shellChallenge(visitId) : "";
+  let challenge = visitId ? shellChallenge(visitId) : "";
+  if (bunny && ticket) challenge += "." + ticket;
   return reply.header("Cache-Control", "no-store").type("text/html; charset=utf-8")
     .send(shopPage.replace("SHELL_VISIT_CHALLENGE", challenge));
 }
 
-fastify.get("/", serveShop);
-fastify.get("/index.html", serveShop);
-fastify.get("/app-shell.html", (req, reply) => {
+function serveShell(reply, visit, proof) {
   reply.header("Cache-Control", "no-store");
-  const visit = shellVisit(req);
-  const proof = req.headers["x-shell-proof"];
   if (
     !visit ||
-    req.headers["sec-fetch-site"] !== "same-origin" ||
     typeof proof !== "string" ||
     !/^[0-9a-f]{64}$/.test(proof) ||
     !timingSafeEqual(createHash("sha256").update(shellChallenge(visit.id)).digest(), Buffer.from(proof, "hex"))
@@ -3145,6 +3152,17 @@ fastify.get("/app-shell.html", (req, reply) => {
     return reply.code(403).send("Start at the homepage.");
   if (visit.age < shellWait) return reply.header("Retry-After", "1").code(425).send("Please wait.");
   return reply.type("text/html; charset=utf-8").send(shellPage);
+}
+
+fastify.get("/", serveShop);
+fastify.get("/index.html", serveShop);
+fastify.get("/app-shell.html", (req, reply) => {
+  const visit = req.headers["sec-fetch-site"] === "same-origin" && shellVisit(req);
+  return serveShell(reply, visit, req.headers["x-shell-proof"]);
+});
+fastify.get("/app-shell.html/:ticket/:proof", (req, reply) => {
+  const visit = bunnyDelivery(req) && parseShellVisit(req.params.ticket);
+  return serveShell(reply, visit, req.params.proof);
 });
 
 fastify.register(fastifyStatic, { root: publicpath, decorateReply: true });

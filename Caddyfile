@@ -407,5 +407,6 @@ http://144.91.64.65 {
 	encode zstd gzip
 	reverse_proxy http://127.0.0.1:{$AETHERIS_PORT:8080} {
 		header_up X-Forwarded-Proto https
+		header_up X-Aetheris-Delivery bunny
 	}
 }

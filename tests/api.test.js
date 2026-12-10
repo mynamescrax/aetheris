@@ -329,6 +329,36 @@ test("the shell requires a valid shop visit, a challenge response, and a one-sec
   assert.equal(revisit.headers.get("set-cookie"), null);
 });
 
+test("the Bunny origin can serve the challenge without forwarding cookies or proof headers", async () => {
+  const edgeGet = (path) => new Promise((resolve, reject) => {
+    httpGet(base + path, {
+      headers: { Host: "144.91.64.65", "X-Aetheris-Delivery": "bunny" },
+    }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => resolve({
+        status: response.statusCode,
+        headers: response.headers,
+        html: Buffer.concat(chunks).toString(),
+      }));
+      response.on("error", reject);
+    }).on("error", reject);
+  });
+  const shop = await edgeGet("/");
+  assert.equal(shop.headers["set-cookie"], undefined);
+  const [, challenge, ticket] = shop.html.match(/name="visit-challenge" content="([a-f0-9]{64})\.([^"]+)"/);
+  const proof = createHash("sha256").update(challenge).digest("hex");
+  const path = `/app-shell.html/${ticket}/${proof}`;
+  assert.equal((await edgeGet(path)).status, 425);
+  assert.equal((await fetch(base + path)).status, 403);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const shell = await edgeGet(path);
+  assert.equal(shell.status, 200);
+  assert.equal(shell.headers["cache-control"], "no-store");
+  assert.match(shell.html, /id="mainframe"/);
+  assert.equal((await edgeGet("/app-shell.html")).status, 403);
+});
+
 test("password recovery requires the code and answer, consumes the code, and revokes sessions", async () => {
   const username = "RecoveryTest";
   const password = "original-test-password";
