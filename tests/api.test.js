@@ -290,6 +290,35 @@ test("simultaneous registrations cannot create two accounts for one device", asy
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
 });
 
+test("the shell requires a valid shop visit at least one second old", async () => {
+  const shell = base + "/app-shell.html";
+  const anonymous = await fetch(shell);
+  assert.equal(anonymous.status, 403);
+  assert.equal(anonymous.headers.get("cache-control"), "no-store");
+  assert.equal((await fetch(base + "/views/app-shell.html")).status, 404);
+
+  const shop = await fetch(base + "/");
+  assert.equal(shop.headers.get("cache-control"), "no-store");
+  const header = shop.headers.get("set-cookie");
+  assert.match(header, /HttpOnly; SameSite=Lax/);
+  const cookie = header.split(";")[0];
+  const early = await fetch(shell, { headers: { cookie } });
+  assert.equal(early.status, 425);
+  assert.equal(early.headers.get("retry-after"), "1");
+  assert.equal(await early.text(), "Please wait.");
+  assert.match(await shop.text(), /<title>Fieldmark Stationery/);
+
+  const tampered = cookie.slice(0, -1) + (cookie.endsWith("0") ? "1" : "0");
+  assert.equal((await fetch(shell, { headers: { cookie: tampered } })).status, 403);
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const allowed = await fetch(shell, { headers: { cookie } });
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.headers.get("cache-control"), "no-store");
+  assert.match(await allowed.text(), /id="mainframe"/);
+  const revisit = await fetch(base + "/index.html", { headers: { cookie } });
+  assert.equal(revisit.headers.get("set-cookie"), null);
+});
+
 test("password recovery requires the code and answer, consumes the code, and revokes sessions", async () => {
   const username = "RecoveryTest";
   const password = "original-test-password";

@@ -81,6 +81,7 @@ function walk(path) {
   }
 }
 walk("public");
+walk("views");
 for (const file of [
   "index.js",
   "monitor.js",

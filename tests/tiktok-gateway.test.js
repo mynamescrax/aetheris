@@ -350,7 +350,7 @@ test("root navigation redirects into /tiktok only while the marker is set", asyn
 });
 
 test("the site exposes TikTok as a nav page and a catalog card", () => {
-  const nav = site("app-shell.html");
+  const nav = readFileSync(new URL("../views/app-shell.html", import.meta.url), "utf8");
   assert.match(nav, /data-page="tiktok"/);
   assert.match(nav, /assets\/images\/tiktok\.webp/);
 

@@ -79,7 +79,7 @@ async function packHtml(source) {
   return replaceRanges(html, edits);
 }
 
-for (const dir of [publicDir, join(publicDir, "js")]) {
+for (const dir of [publicDir, join(publicDir, "js"), ...process.argv.slice(3)]) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isFile() || !/\.(html|js)$/.test(entry.name)) continue;
     const path = join(dir, entry.name);

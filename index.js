@@ -9,7 +9,7 @@ import {
   renameSync,
 } from "node:fs";
 import { join, dirname } from "node:path";
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { hostname } from "node:os";
 import { fileURLToPath } from "url";
@@ -2604,6 +2604,7 @@ fastify.addHook("onSend", async (req, reply, payload) => {
         : "no-store",
     );
   } else if (
+    reply.getHeader("Cache-Control") !== "no-store" &&
     String(reply.getHeader("content-type") || "").includes("text/html")
   ) {
     reply.header("Cache-Control", "no-cache");
@@ -3088,6 +3089,47 @@ fastify.get("/controller/controller.api.js", (_req, reply) => {
     patchedcontrollerapi = legacybrowsercompat + raw;
   }
   reply.type("application/javascript").send(patchedcontrollerapi);
+});
+
+const shopPage = readFileSync(new URL("./public/index.html", import.meta.url));
+const shellPage = readFileSync(new URL("./views/app-shell.html", import.meta.url));
+const shellKey = randomBytes(32);
+const shellCookie = "aetheris_shell_visit";
+const shellWait = 1000;
+const shellMaxAge = 24 * 60 * 60;
+
+function signShellVisit(issuedAt) {
+  return createHmac("sha256", shellKey).update(issuedAt).digest();
+}
+
+function shellVisitAge(req) {
+  const cookie = (req.headers.cookie || "").match(
+    /(?:^|;\s*)aetheris_shell_visit=(\d{13})\.([0-9a-f]{64})(?=;|$)/,
+  );
+  if (!cookie || !timingSafeEqual(signShellVisit(cookie[1]), Buffer.from(cookie[2], "hex")))
+    return -1;
+  const age = Date.now() - Number(cookie[1]);
+  return age >= 0 && age < shellMaxAge * 1000 ? age : -1;
+}
+
+function serveShop(req, reply) {
+  if (req.method === "GET" && shellVisitAge(req) < 0) {
+    const issuedAt = String(Date.now());
+    const cookie = `${shellCookie}=${issuedAt}.${signShellVisit(issuedAt).toString("hex")}`;
+    const secure = req.protocol === "https" ? "; Secure" : "";
+    reply.header("Set-Cookie", `${cookie}; Path=/; Max-Age=${shellMaxAge}; HttpOnly; SameSite=Lax${secure}`);
+  }
+  return reply.header("Cache-Control", "no-store").type("text/html; charset=utf-8").send(shopPage);
+}
+
+fastify.get("/", serveShop);
+fastify.get("/index.html", serveShop);
+fastify.get("/app-shell.html", (req, reply) => {
+  reply.header("Cache-Control", "no-store");
+  const age = shellVisitAge(req);
+  if (age < 0) return reply.code(403).send("Start at the homepage.");
+  if (age < shellWait) return reply.header("Retry-After", "1").code(425).send("Please wait.");
+  return reply.type("text/html; charset=utf-8").send(shellPage);
 });
 
 fastify.register(fastifyStatic, { root: publicpath, decorateReply: true });

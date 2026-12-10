@@ -63,10 +63,15 @@
           retry.disabled = true;
           var html;
           try {
-            var response = await fetch("./app-shell.html", {
+            var options = {
               redirect: "error",
               signal: AbortSignal.timeout(10000),
-            });
+            };
+            var response = await fetch("./app-shell.html", options);
+            if (response.status === 425) {
+              await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+              response = await fetch("./app-shell.html", options);
+            }
             if (!response.ok || !response.headers.get("content-type")?.includes("text/html"))
               throw new Error("Page unavailable");
             html = await response.text();

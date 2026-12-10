@@ -30,6 +30,7 @@ const sources = [
   "monitor.js",
   "lib",
   "public",
+  "views",
 ];
 const skipdirs = new Set(["node_modules", "assets", "vendor", ".git"]);
 

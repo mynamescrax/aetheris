@@ -188,7 +188,7 @@ test("the app shell theme list matches theme.js", () => {
     },
   });
 
-  const block = readPublic("app-shell.html").match(
+  const block = fs.readFileSync(new URL("../views/app-shell.html", import.meta.url), "utf8").match(
     /Aetheris\.themeColors = (\{[^}]*\});/,
   );
   assert.ok(block, "the app shell should define Aetheris.themeColors");
