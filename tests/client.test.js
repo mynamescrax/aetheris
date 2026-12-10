@@ -170,7 +170,7 @@ function readPublic(path) {
   return fs.readFileSync(new URL("../public/" + path, import.meta.url), "utf8");
 }
 
-test("index.html theme list matches theme.js", () => {
+test("the app shell theme list matches theme.js", () => {
   const Aetheris = {
     storage: { getItem: () => null, setItem: () => true, removeItem() {} },
   };
@@ -188,10 +188,10 @@ test("index.html theme list matches theme.js", () => {
     },
   });
 
-  const block = readPublic("index.html").match(
+  const block = readPublic("app-shell.html").match(
     /Aetheris\.themeColors = (\{[^}]*\});/,
   );
-  assert.ok(block, "index.html should define Aetheris.themeColors");
+  assert.ok(block, "the app shell should define Aetheris.themeColors");
   const shellThemes = vm.runInNewContext("(" + block[1] + ")");
   assert.deepEqual(
     Object.keys(shellThemes).sort(),
