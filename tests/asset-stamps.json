@@ -108,8 +108,8 @@
     "hash": "f9bdf0e369897852"
   },
   "js/movie-sources.js": {
-    "stamp": "20261124.4",
-    "hash": "bf2b499fdad78613"
+    "stamp": "20261211.1",
+    "hash": "afbf3621f61eff55"
   },
   "js/movies-ui.js": {
     "stamp": "20261127.3",
@@ -124,16 +124,16 @@
     "hash": "5bd355ead3be7e94"
   },
   "js/player-data.js": {
-    "stamp": "20261127.1",
-    "hash": "c55a0fb33f4edb66"
+    "stamp": "20261211.1",
+    "hash": "248c3d44bd684100"
   },
   "js/preload.js": {
     "stamp": "20261122.1",
     "hash": "bfdcb0a91c86712c"
   },
   "js/scramjet-init.js": {
-    "stamp": "20261127.1",
-    "hash": "fcfc100324d5a270"
+    "stamp": "20261211.1",
+    "hash": "6135a2c8ed3aea96"
   },
   "js/settings.js": {
     "stamp": "20261103.1",

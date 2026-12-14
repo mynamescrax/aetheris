@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 
 PUBLIC = Path(__file__).resolve().parents[2] / "public"
+APP_SHELL = PUBLIC.parent / "views" / "app-shell.html"
 SCRIPTS = {"site-core.js", "dm-shared.js", "dm-ui.js", "chat.js", "chat-notifications.js", "movie-sources.js", "movies-ui.js", "ai.js"}
 
 
@@ -17,6 +18,8 @@ def open_page(browser, name, api, setup="", fragment=""):
         if path.startswith("/api/"):
             status, data = api(path, route.request)
             return route.fulfill(status=status, json=data)
+        if path == "/index.html":
+            return route.fulfill(path=APP_SHELL, content_type="text/html")
         if path in {"/" + name + ".html", "/load.html", "/minichat.html", "/chat.html"}:
             return route.fulfill(path=PUBLIC / path[1:], content_type="text/html")
         if path.startswith("/js/") and path[4:] in SCRIPTS:

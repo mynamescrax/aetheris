@@ -80,6 +80,30 @@ test("compression honors q=0, wildcard exclusions and preference weights", async
   assert.equal(refused.statusCode, 406);
 });
 
+test("live catalogs double the retry delay and recover after an outage", async (t) => {
+  const app = Fastify();
+  t.after(() => app.close());
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  let calls = 0;
+  registerGameCatalogs(app, {
+    async download() {
+      if (++calls < 3) throw new Error("offline");
+      return [{ title: "Recovered" }];
+    },
+  });
+  const url = "/api/games/catalog/velara";
+  assert.equal((await app.inject(url)).statusCode, 502);
+  now += 60_000;
+  assert.equal((await app.inject(url)).statusCode, 502);
+  now += 119_999;
+  assert.equal((await app.inject(url)).statusCode, 502);
+  assert.equal(calls, 2);
+  now++;
+  assert.equal((await app.inject(url)).statusCode, 200);
+  assert.equal(calls, 3);
+});
+
 test("saved catalog serves compressed data and a bodyless revalidation", async (t) => {
   const app = Fastify();
   t.after(() => app.close());

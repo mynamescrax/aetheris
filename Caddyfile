@@ -59,12 +59,6 @@ http://127.0.0.1:9999 {
 		}
 	}
 }
-(veck_init) {
-	handle_path /proxy/{args[0]}/api/init {
-		header Content-Type application/json
-		respond `{"region":"{args[1]}"}` 200
-	}
-}
 (veck_join) {
 	@join_{args[0]} path_regexp join_{args[0]} "^/proxy/{args[1]}/matchmake/joinById/(.+)$"
 	handle @join_{args[0]} {
@@ -317,18 +311,7 @@ https:// {
 	import region_proxy /tsunamis/usa-2 usa-2.tsunamis.io tsunamis.io
 	import region_proxy /tsunamis/usa-3 usa-3.tsunamis.io tsunamis.io
 
-	# Veck init endpoints
-	import veck_init veck-usa-1 USA
-	import veck_init veck-usa-2 USA
-	import veck_init veck-usa-3 USA
-	import veck_init veck-usa-4 USA
-	import veck_init veck-usa-5 USA
-	import veck_init veck-fra-1 EU
-	import veck_init veck-fra-2 EU
-	import veck_init veck-fra-3 EU
-	import veck_init veck-asia-1 ASIA
-	import veck_init veck-asia-2 ASIA
-
+	# /api/init is served by the regional upstream, including country and fallback status.
 	# Veck joinById (must come before the veck-* region blocks)
 	import veck_join veck_usa_1 veck-usa-1 usa-1.veck.io
 	import veck_join veck_usa_2 veck-usa-2 usa-2.veck.io

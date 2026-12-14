@@ -915,9 +915,6 @@ var gameloadpromises = new Array(gamesources.length);
 // failed request must never evict working games or their alternate copies.
 var cachedBase = null;
 var cachedProviders = new Set();
-// No source is currently deferred: every catalog is small enough to load up
-// front. Keep the mechanism in case a large source is added again.
-var gamessourcesdeferred = [];
 
 function updategamesloading() {
   window.gamesLoading = gameloadpromises.some(function (p) {
@@ -972,9 +969,6 @@ function catalogitems(data) {
 }
 
 function loadgamesource(source, index) {
-  if (cachedProviders.has(source.name)) return Promise.resolve(cachedBase.filter(function (game) {
-    return game.sources.some(function (copy) { return copy.name === source.name; });
-  }));
   if (gamelistbyload[index]) return Promise.resolve(gamelistbyload[index]);
   if (gameloadpromises[index]) return gameloadpromises[index];
 
@@ -1032,47 +1026,18 @@ async function loadgamesdata() {
     return window.games;
   }
 
-  var initial = [];
-  gamesources.forEach(function (source, index) {
-    if (gamessourcesdeferred.indexOf(source) === -1)
-      initial.push(
-        loadgamesource(source, index).catch(function () {
-          // errors are recorded in window.gamesLoadErrors
-        }),
-      );
-  });
+  var initial = gamesources.map(loadgamesource);
   // Resolve as soon as the first catalog is in, so the player can open a game
   // carried by it without waiting for a slow provider. The rest keep merging
   // in the background (gamesupdated); gamesloaded still marks the end.
-  var settled = Promise.all(initial).then(function () {
+  var settled = Promise.allSettled(initial).then(function () {
     window.gamesloaded = true;
     window.dispatchEvent(new Event("gamesloaded"));
   });
-  await Promise.race(initial.concat([settled]));
+  // A fast rejection should never win the race against usable catalogs.
+  await Promise.any(initial.concat([settled]));
   return window.games;
 }
-
-// Load one source by its short name ("aetheris", "gnmath", …). Resolves to
-// null for unknown names; rejections are swallowed here because the failure
-// is already recorded in window.gamesLoadErrors for the retry UI.
-window.gamesloadsource = function (name) {
-  for (var i = 0; i < gamesources.length; i++)
-    if (gamesources[i].name === String(name))
-      return loadgamesource(gamesources[i], i).catch(function () {
-        return null;
-      });
-  return Promise.resolve(null);
-};
-
-window.gamesloadall = function () {
-  return Promise.all(
-    gamesources.map(function (source, index) {
-      return loadgamesource(source, index).catch(function () {
-        return null;
-      });
-    }),
-  );
-};
 
 window.gamesretryfailed = function () {
   var failed = [];
@@ -1081,15 +1046,10 @@ window.gamesretryfailed = function () {
       !gamelistbyload[index] &&
       window.gamesLoadErrors.indexOf(source.url) !== -1
     )
-      failed.push(window.gamesloadsource(source.name));
+      failed.push(loadgamesource(source, index));
   });
-  return Promise.all(failed);
+  return Promise.allSettled(failed);
 };
 
-window.gameshasloaded = function (name) {
-  for (var i = 0; i < gamesources.length; i++)
-    if (gamesources[i].name === String(name)) return cachedProviders.has(gamesources[i].name) || !!gamelistbyload[i];
-  return false;
-};
 
 window.gamesready = window.gamesready || loadgamesdata();

@@ -58,11 +58,11 @@ function harness() {
 test("fallback prioritizes the ranked sources without reindexing", () => {
   const { ctx } = harness();
   const ids = [ctx.MOVIES_SOURCES[ctx.attempt.index].id];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 1; i < ctx.MOVIES_SOURCES.length; i++) {
     ctx.sourceFailed(ctx.attempt, "timeout");
     ids.push(ctx.MOVIES_SOURCES[ctx.attempt.index].id);
   }
-  assert.deepEqual(ids, ["vidrock", "2embed", "vidapi", "vidsrc-su"]);
+  assert.deepEqual(ids, ["vidrock", "2embed", "vidapi"]);
   assert.equal(ctx.MOVIES_SOURCES.find((p) => p.default === true).id, "vidrock");
   assert.ok(
     !ctx.MOVIES_SOURCES.some((p) => p.id === "flixer"),

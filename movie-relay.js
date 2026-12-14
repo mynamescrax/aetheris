@@ -1341,7 +1341,7 @@ export function registerMovieRelay(
             return;
           }
           console.warn(
-            `[movie-proxy] upstream error ${currentUrl.host}${currentUrl.pathname}: ${err.message}`,
+            `[movie-proxy] upstream error ${currentUrl.host}: ${err.code || "unknown"}`,
           );
           if (attemptId) return sendFrameError(502);
           reply.header("Cache-Control", "no-store");
@@ -1489,12 +1489,10 @@ export function registerMovieRelay(
           /\.(png|jpe?g|gif|webp|avif|ico|mp4|webm|mp3|m4a|ts|aac)$/,
         );
 
-      // Log text and failed responses (query truncated before tokens).
-      const isTextual = isHtml || isM3u8 || isJson || isJs || isCss || isPlain;
-      if (isTextual || upstreamRes.statusCode >= 400) {
-        const query = currentUrl.search.slice(0, 48);
+      // Signed URLs can carry credentials in both the path and query.
+      if (upstreamRes.statusCode >= 400) {
         console.log(
-          `[movie-proxy] ${req.method} ${upstreamRes.statusCode} ${currentUrl.host}${currentUrl.pathname}${query} ct=${contentType.split(";")[0] || "-"}`,
+          `[movie-proxy] ${req.method} ${upstreamRes.statusCode} ${currentUrl.host}`,
         );
       }
 
@@ -1949,18 +1947,17 @@ export function registerMovieRelay(
 
     // Diagnostic beacon from the relay client and movies UI.
     fastify.get("/movie-ping", (req, reply) => {
-      // Strip control characters so clients can't forge log lines.
+      const q = req.query;
       const clean = (v, max = 120) =>
         String(v ?? "?")
           // eslint-disable-next-line no-control-regex -- stripping control characters is the entire point
           .replace(/[\r\n\t\x00-\x1f]+/g, " ")
           .slice(0, max);
-      const q = req.query;
-      let line = `[movie-ping] v=${clean(q.v)} origin=${clean(q.origin)} sample=${clean(q.sample)}`;
-      if (q.err) line += ` ERR=${clean(q.err, 300)}`;
-      if (q.ui)
-        line += ` UI ev=${clean(q.ev)} src=${clean(q.src)}${q.name ? ` name=${clean(q.name, 60)}` : ""} kind=${clean(q.kind)} id=${clean(q.id)}${q.host ? ` host=${clean(q.host)}` : ""}`;
-      console.log(line);
+      // Preserve playback diagnostics without logging titles or sample URLs.
+      if (q.ui) {
+        const label = (v) => String(v ?? "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+        console.log(`[movie-ping] UI ev=${label(q.ev)} src=${label(q.src)} provider=${label(q.provider)}`);
+      }
       if (q.ui && onUiEvent) {
         try {
           onUiEvent({

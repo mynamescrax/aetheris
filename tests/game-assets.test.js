@@ -97,7 +97,10 @@ test("failed assets return non-cacheable errors, not fake Unity data", async () 
     assert.equal(result.statusCode, 502);
     assert.equal(result.headers["cache-control"], "no-store");
     assert.equal(calls, 2);
-    assert.equal((await app.inject(path)).statusCode, 503);
+    assert.equal(result.headers["retry-after"], "300");
+    const retry = await app.inject(path);
+    assert.equal(retry.statusCode, 503);
+    assert.ok(Number(retry.headers["retry-after"]) > 290);
     assert.equal(calls, 2, "a cooldown prevents retry storms");
   } finally { await app.close(); }
 });

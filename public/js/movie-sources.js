@@ -18,9 +18,7 @@ function relayUrl(upstream) {
 }
 
 // Order here is the dropdown order; fallbackRank controls automatic retries:
-// VidRock -> 2Embed -> VidAPI -> VidSrc.su. Shared CDNs can still fail
-// together; these ranks reflect the 2026-11-24 VPS sweep, not independent
-// availability.
+// VidRock -> 2Embed -> VidAPI.
 var MOVIES_SOURCES = [
   {
     // Default source. Video from boomchick.org; started and sustained for
@@ -61,18 +59,6 @@ var MOVIES_SOURCES = [
         t === "movie"
           ? "https://vidapi.xyz/embed/movie/" + id
           : "https://vidapi.xyz/embed/tv/" + id + "&s=" + s + "&e=" + e,
-      );
-    },
-  },
-  {
-    // Different page/API on the same dragonballzfans CDN.
-    id: "vidsrc-su",
-    fallbackRank: 3,
-    name: "VidSrc.su (vidsrc.su)",
-    url: function (t, id, s, e) {
-      return relayUrl(
-        "https://vidsrc.su/embed/" +
-          (t === "movie" ? "movie/" + id : "tv/" + id + "/" + s + "/" + e),
       );
     },
   },

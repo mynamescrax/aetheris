@@ -99,9 +99,10 @@ function bootstrap() {
     },
   };
   vm.runInNewContext(
-    source.replace(
+    source.replace("import(path +", "mockImport(path +").replace(
       "window.aetherisProxy = {",
       `window.internals = {
+    create: createtransport,
     setFactory: function(factory) { createtransport = factory; },
     setActive: function(transport) { activetransport = transport; },
     active: function() { return activetransport; },
@@ -116,6 +117,26 @@ function bootstrap() {
   );
   return context;
 }
+
+test("a hung transport download falls back without waiting for the network", async () => {
+  const c = bootstrap();
+  const urls = [];
+  const timers = new Set();
+  c.setTimeout = (fn) => { timers.add(fn); return fn; };
+  c.clearTimeout = (fn) => timers.delete(fn);
+  c.mockImport = (url) => {
+    urls.push(url);
+    if (urls.length === 1) return new Promise(() => {});
+    return Promise.resolve({ default: class { async init() {} } });
+  };
+  const pending = c.window.internals.create("wss://example.com/wisp/");
+  assert.equal(timers.size, 1);
+  timers.values().next().value();
+  assert.equal((await pending).name, "epoxy");
+  assert.match(urls[0], /^\/libcurl\/index\.js\?v=/);
+  assert.match(urls[1], /^\/epoxy\/index\.js\?v=/);
+  assert.equal(timers.size, 0);
+});
 
 test("local game assets use visitor CORS access and retain the proxy fallback", async () => {
   const c = bootstrap();

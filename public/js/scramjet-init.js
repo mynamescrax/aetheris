@@ -124,6 +124,16 @@
     });
   }
 
+  // A stalled module fetch must not prevent the alternate transport starting.
+  function loadtransport(name) {
+    var path = name === "epoxy" ? "/epoxy/index.js" : "/libcurl/index.js";
+    return withtimeout(
+      import(path + "?v=" + PROXY_ENGINE_VERSION),
+      TRANSPORT_INIT_TIMEOUT,
+      name + " transport download timed out",
+    );
+  }
+
   var activetransport = null;
   var auxiliarytransport = null;
 
@@ -154,14 +164,7 @@
       var name = order[i];
       var transport = null;
       try {
-        // .js, not .mjs: Cloudflare caches by file extension and skips .mjs, so
-        // the .mjs paths hit the origin on every cold start. The ?v= is what the
-        // server uses to mark the response immutable.
-        var mod = await import(
-          (name === "epoxy" ? "/epoxy/index.js" : "/libcurl/index.js") +
-            "?v=" +
-            PROXY_ENGINE_VERSION
-        );
+        var mod = await loadtransport(name);
         transport = new mod.default({ wisp: wispurl });
         await withtimeout(
           transport.init(),
@@ -232,9 +235,7 @@
       if (!starting) {
         var token = starttoken;
         starting = (async function () {
-          var mod = await import(
-            "/libcurl/index.js?v=" + PROXY_ENGINE_VERSION
-          );
+          var mod = await loadtransport("libcurl");
           var extra = new mod.default({ wisp: wispurl });
           try {
             await withtimeout(

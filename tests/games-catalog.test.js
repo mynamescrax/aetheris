@@ -593,6 +593,25 @@ test("the catalog script version matches in both loaders", () => {
   assert.equal(player[1], maths[1]);
 });
 
+test("a fast catalog failure does not resolve readiness before a working source", async () => {
+  const { sandbox: c } = catalog();
+  c.getcachedgames = async () => null;
+  c.setcachedgames = () => {};
+  c.dispatchEvent = () => {};
+  c.console = { error() {} };
+  let release;
+  c.fetchjson = async (url) => {
+    if (url !== "assets/data/aetheris.json") throw new Error("offline");
+    return new Promise((resolve) => { release = resolve; });
+  };
+  let ready = false;
+  const loading = c.loadgamesdata().then((games) => { ready = true; return games; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(ready, false);
+  release([{ id: "local-world", title: "World", html: "world.html" }]);
+  assert.equal((await loading).length, 1);
+});
+
 test("retrying a partial cached library keeps usable cards and alternates through an outage", async () => {
   const { sandbox: c, merge, normalize } = catalog();
   const card = (source, name, href) => normalize({ title: name, id: href, url: href }, source);

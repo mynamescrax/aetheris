@@ -28,6 +28,18 @@
 
     function patchUrl(url) {
         if (typeof url !== 'string') return url;
+        // fra-3 serves metadata but times out on new lobby reservations.
+        // Choose a healthy matchmaker before sending the POST. Never replay
+        // a reservation or change the address returned for an existing room.
+        if (url === 'https://fra-3.veck.io/api/coly-matchmaker/find-lobby') {
+            return '/proxy/veck-fra-2/api/coly-matchmaker/find-lobby';
+        }
+        if (url.startsWith('https://files.veck.io/static/16z92767776/')) {
+            const path = new URL(url).pathname;
+            if (path.endsWith('.bundle') && window.veckBundles?.has(path.slice(-39, -7))) {
+                return new URL('.' + path, document.baseURI).href;
+            }
+        }
         for (const [origin, prefix] of Object.entries(PROXY_MAP)) {
             if (url.startsWith(origin)) {
                 const patched = url.replace(origin, prefix);
@@ -49,14 +61,20 @@
         else if (input instanceof Request) input = new Request(patchUrl(input.url), input);
         const req = typeof input === 'string' ? input : (input && input.url) || '';
 
-        console.log('[SDK] fetch →', req.substring(0, 200));
-
+        const method = init?.method || input.method || 'GET';
+        const path = new URL(req, document.baseURI).pathname;
+        if (method === 'GET' && path.endsWith('.bundle') &&
+            path.startsWith('/proxy/veck-files/static/')) {
+            const response = origFetch.call(this, input, init);
+            return response.then(async result => {
+                if (![502, 503, 504].includes(result.status)) return result;
+                await result.body?.cancel().catch(() => {});
+                await new Promise(resolve => setTimeout(resolve, 400));
+                return origFetch.call(this, input, init);
+            });
+        }
         const isJoinById = req.includes('joinById') || req.includes('join-by-id');
         const isFindLobby = req.includes('find-lobby') || req.includes('findlobby') || req.includes('find_lobby') || req.includes('lobby');
-
-        if (isFindLobby) {
-            console.log('[SDK] *** LOBBY REQUEST DETECTED ***', req);
-        }
 
         if (isJoinById) {
             // Read the body blob so we can wrap it in the format the custom endpoint expects:
@@ -80,23 +98,18 @@
                         // if not already wrapped
                         if (!parsed.options) {
                             var wrapped = JSON.stringify({ options: parsed, turnstileToken: 'null' });
-                            console.log('[SDK] joinById body wrapped:', wrapped.substring(0, 200));
+
                             newInit = Object.assign({}, init, { body: wrapped });
-                        } else {
-                            console.log('[SDK] joinById body already wrapped');
                         }
                     } catch(e) {
                         console.warn('[SDK] joinById body parse failed, sending as-is:', e);
                     }
                 }
                 return origFetch.call(self, input, newInit).then(function(res) {
-                    console.log('[SDK] joinById response status:', res.status);
-                    if (!res.ok) {
-                        res.clone().text().then(function(t) { console.log('[SDK] joinById error body:', t.substring(0, 500)); }).catch(function(){});
-                        return res;
-                    }
+
+                    if (!res.ok) return res;
                     return res.text().then(function(text) {
-                        console.log('[SDK] joinById response body:', text.substring(0, 500));
+
                         try {
                             var data = JSON.parse(text);
                             var sid = (data.reservation && data.reservation.sessionId) || data.sessionId;
@@ -105,7 +118,7 @@
                                 _pendingPublicAddress = (data.reservation && data.reservation.room && data.reservation.room.publicAddress) || null;
                                 _pendingRoomId = (data.reservation && data.reservation.room && data.reservation.room.roomId) || null;
                                 _pendingProcessId = (data.reservation && data.reservation.room && data.reservation.room.processId) || null;
-                                console.log('[SDK] Captured from joinById — sessionId:', sid, 'publicAddress:', _pendingPublicAddress, 'roomId:', _pendingRoomId, 'processId:', _pendingProcessId);
+
                             }
                         } catch(e) { console.warn('[SDK] joinById JSON parse error:', e); }
                         // Colyseus C# SDK expects sessionId and room at the TOP LEVEL.
@@ -119,7 +132,7 @@
                                 room: data.reservation.room
                             });
                             responseText = JSON.stringify(normalized);
-                            console.log('[SDK] joinById response normalized — sessionId lifted to top level');
+
                         }
                     } catch(ne) {}
                     return new Response(responseText, {
@@ -133,28 +146,16 @@
         }
 
         return origFetch.call(this, input, init).then(res => {
-            if (isFindLobby) {
-                console.log('[SDK] lobby-related response — status:', res.status, 'ok:', res.ok, 'url:', res.url);
-                var clone = res.clone();
-                clone.text().then(function(text) {
-                    console.log('[SDK] lobby response body:', text.substring(0, 800));
-                    try {
-                        var data = JSON.parse(text);
-                        var sid = (data.reservation && data.reservation.sessionId) || data.sessionId;
-                        if (sid && sid !== 'null') {
-                            _pendingSessionId = sid;
-                            console.log('[SDK] Captured sessionId from lobby:', sid);
-                        }
-                    } catch(e) { console.log('[SDK] lobby response not JSON:', e.message); }
-                }).catch(function(e) { console.warn('[SDK] lobby clone read failed:', e); });
+            if (isFindLobby && res.ok) {
+                res.clone().json().then(data => {
+                    const sid = data.reservation?.sessionId || data.sessionId;
+                    if (sid && sid !== 'null') _pendingSessionId = sid;
+                }).catch(() => {});
             }
             return res;
-        }).catch(err => {
-            console.warn('[SDK] Fetch failed:', req.substring(0, 100), err);
-            throw err;
         });
     };
-    
+
     const origOpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function(method, url, ...rest) {
         return origOpen.call(this, method, patchUrl(url), ...rest);
@@ -171,7 +172,7 @@
                         const parsed = new URL(url);
                         if (_pendingSessionId && parsed.searchParams.get('sessionId') === 'null') {
                             parsed.searchParams.set('sessionId', _pendingSessionId);
-                            console.log('[SDK] Injecting sessionId into WebSocket:', _pendingSessionId);
+
                             _pendingSessionId = null;
                         }
                         var targetHost = parsed.hostname;
@@ -187,16 +188,16 @@
                             } else {
                                 targetHost = _pendingPublicAddress;
                             }
-                            console.log('[SDK] Using publicAddress:', _pendingPublicAddress, '→ host:', targetHost, 'path:', targetPath);
+
                             _pendingPublicAddress = null;
                             _pendingRoomId = null;
                             _pendingProcessId = null;
                         }
                         const newUrl = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/wsproxy/' + targetHost + targetPath + parsed.search;
-                        console.log('[SDK] WebSocket proxied:', url, '->', newUrl);
+
                         url = newUrl;
-                    } catch (e) {
-                        console.warn('[SDK] Failed to parse WebSocket URL:', url, e);
+                    } catch {
+                        console.warn('[SDK] Invalid WebSocket URL');
                     }
                     break;
                 }
@@ -213,8 +214,6 @@
 
 // Production configuration
 const installProviders = [
-    "adinplay",
-    "cpmstar",
     "local"
 ];
 
