@@ -101,7 +101,7 @@ https:// {
 	# handling and the authenticated /api/* routes.
 	@cors_preflight {
 		method OPTIONS
-		not host crax.lol hosting.crax.lol gpt.crax.lol
+		not host crax.lol hosting.crax.lol gpt.crax.lol hush.crax.lol
 		not path /api/*
 	}
 	handle @cors_preflight {
@@ -192,6 +192,12 @@ https:// {
 		import cf_edge_only
 		request_header @not_cf_edge -Cf-Connecting-Ip
 		reverse_proxy http://127.0.0.1:3002
+	}
+
+	# hush.crax.lol: Hush temporary email
+	@hush host hush.crax.lol
+	handle @hush {
+		reverse_proxy http://127.0.0.1:3005
 	}
 
 	# WebSocket proxy. Subdomain labels are limited to hostname characters so
