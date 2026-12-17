@@ -3017,6 +3017,25 @@ fastify.get("/scramjet/scramjet.js", (_req, reply) => {
       "URL decoder unproxied absolute input",
     );
 
+    // Web components use ShadowRoot's own innerHTML descriptor. CSS loaders
+    // also append Text nodes directly, skipping the style.textContent setter.
+    raw = patchsource(
+      raw,
+      'e.Trap("Element.prototype.innerHTML",{',
+      `e.Proxy(["Node.prototype.appendChild","Node.prototype.insertBefore","Node.prototype.replaceChild"],{
+        apply(ctx){
+          const node=ctx.args[0];
+          if(node && node.nodeType===3 && e.box.instanceof(ctx.this,"HTMLStyleElement") &&
+             /url\\s*\\(|@import/i.test(node.data)){
+            const css=node.data;
+            node.data=(0,o.s)(css,e.context,e.meta);
+            try { ctx.return(ctx.call()); }
+            catch(error){ node.data=css; throw error; }
+          }
+        }
+      }),e.Trap(["Element.prototype.innerHTML","ShadowRoot.prototype.innerHTML"],{`,
+      "dynamic styles and shadow DOM",
+    );
     patchedscramjetcore = legacybrowsercompat + raw;
   }
   reply.type("application/javascript").send(patchedscramjetcore);
@@ -3095,7 +3114,7 @@ const shopPage = readFileSync(new URL("./public/index.html", import.meta.url), "
 const shellPage = readFileSync(new URL("./views/app-shell.html", import.meta.url));
 const shellKey = randomBytes(32);
 const shellCookie = "aetheris_shell_visit";
-const shellWait = 1000;
+const shellWait = 200;
 const shellMaxAge = 24 * 60 * 60;
 
 function signShellVisit(visit) {

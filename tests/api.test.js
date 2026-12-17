@@ -290,7 +290,7 @@ test("simultaneous registrations cannot create two accounts for one device", asy
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
 });
 
-test("the shell requires a valid shop visit, a challenge response, and a one-second wait", async () => {
+test("the shell requires a valid shop visit, a challenge response, and a 200 ms wait", async () => {
   const shell = base + "/app-shell.html";
   const anonymous = await fetch(shell);
   assert.equal(anonymous.status, 403);
@@ -317,7 +317,7 @@ test("the shell requires a valid shop visit, a challenge response, and a one-sec
   const otherShop = await fetch(base + "/");
   const otherCookie = otherShop.headers.get("set-cookie").split(";")[0];
   assert.equal((await fetch(shell, { headers: { ...request, cookie: otherCookie } })).status, 403);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal((await fetch(shell, { headers: { cookie } })).status, 403);
   assert.equal((await fetch(shell, { headers: { cookie, "x-shell-proof": proof } })).status, 403);
   assert.equal((await fetch(shell, { headers: { ...request, "x-shell-proof": "0".repeat(64) } })).status, 403);
@@ -351,7 +351,7 @@ test("the Bunny origin can serve the challenge without forwarding cookies or pro
   const path = `/app-shell.html/${ticket}/${proof}`;
   assert.equal((await edgeGet(path)).status, 425);
   assert.equal((await fetch(base + path)).status, 403);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await new Promise((resolve) => setTimeout(resolve, 200));
   const shell = await edgeGet(path);
   assert.equal(shell.status, 200);
   assert.equal(shell.headers["cache-control"], "no-store");
@@ -690,6 +690,30 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
   const coretext = await core.text();
   assert.ok(coretext.startsWith(prefix));
   assert.match(coretext, /BroadcastChannel/);
+  const startHook = coretext.indexOf('e.Proxy(["Node.prototype.appendChild"');
+  const endHook = coretext.indexOf("});let w=", startHook);
+  assert.ok(startHook > 0 && endHook > startHook);
+  const hooks = {};
+  function register(paths, handler) {
+    for (const path of paths) hooks[path] = handler;
+  }
+  const rewrite = (source) => source.replace("/piece.png", "/proxy/piece.png");
+  vm.runInNewContext(coretext.slice(startHook, endHook + 2), {
+    e: { Proxy: register, Trap: register, box: { instanceof: (el, type) => el === type }, url: {} },
+    o: { s: rewrite }, a: { Qs: rewrite }, n: { Qf: String }, u: () => "html",
+  });
+  const css = ".piece{background:url(/piece.png)}";
+  for (const parent of ["HTMLStyleElement", "HTMLDivElement"]) {
+    const node = { nodeType: 3, data: css };
+    hooks["Node.prototype.appendChild"].apply({
+      this: parent, args: [node], call: () => node, return: (result) => assert.equal(result, node),
+    });
+    assert.equal(node.data, parent === "HTMLStyleElement" ? rewrite(css) : css);
+  }
+  hooks["ShadowRoot.prototype.innerHTML"].set(
+    { this: "ShadowRoot", set: (html) => assert.equal(html, "<style>" + rewrite(css) + "</style>") },
+    "<style>" + css + "</style>",
+  );
   // aetheris-served games are proxied too, so the guard that aborts a fetch
   // to the proxy's own origin must be gone (see public/js/scramjet-init.js).
   assert.doesNotMatch(coretext, /attempted to fetch from same origin/);
