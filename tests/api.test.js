@@ -760,6 +760,34 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
     factory({}, exports, require);
     return exports;
   }
+  {
+    const getter = coretext.match(/get url\(\)\{return new g\.xP\(this\.unrewriteUrl\(this\.global\.location\.href\).*?\}/)[0];
+    const frame = vm.runInNewContext("({" + getter + "})", { g: { xP: URL } });
+    frame.global = { location: { href: "" } };
+    frame.unrewriteUrl = value => value;
+    assert.equal(frame.url.href, "about:blank");
+    frame.global.location.href = "https://example.test/actual";
+    assert.equal(frame.url.href, frame.global.location.href);
+    const imports = engineModule(8201, 7309, {
+      5994: { xP: URL, Qf: String, pS: Object.defineProperty },
+    });
+    const scope = {};
+    const dynamicPrefix = "https://proxy.test/~/sj/tab/frame/";
+    imports.default({
+      natives: { call: () => value => value },
+      config: { globals: { importfn: "load", metafn: "meta" } },
+      meta: { base: new URL("https://site.test/app/") },
+      unrewriteUrl: value => value.startsWith(dynamicPrefix) ? decodeURIComponent(value.slice(dynamicPrefix.length)) : value,
+      rewriteUrl: (value, opts) => opts.isModule && dynamicPrefix + encodeURIComponent(value),
+    }, scope);
+    const chunk = "https://cdn.test/vite/shared.js?x=1";
+    const encoded = dynamicPrefix + encodeURIComponent(chunk);
+    assert.equal(await scope.load("", new URL(chunk)), encoded);
+    assert.equal(await scope.load("", encoded), encoded);
+    assert.equal(await scope.load("", "package/subpath"), "package/subpath");
+    assert.equal(await scope.load("", "./a.js"), dynamicPrefix + encodeURIComponent("https://site.test/app/a.js"));
+    assert.equal(await scope.load(dynamicPrefix + encodeURIComponent("https://cdn.test/vite/index.js"), "./shared.js?x=1"), encoded);
+  }
   // Exercise the actual WASM rewriter, including its string and byte paths.
   const wasmStart = coretext.indexOf("5469(e,t,r){");
   const wasmEnd = coretext.indexOf("},l={}", wasmStart);

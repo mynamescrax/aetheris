@@ -461,6 +461,34 @@ function loadswRuntime(userAgent, adspoofSource, events = {}) {
   return context;
 }
 
+test("proxy repairs empty module destinations and retries only transient module GETs", async () => {
+  const sw = loadswRuntime("Fixture");
+  const prefix = "https://aetheris.test/~/sj/tab/frame/";
+  const url = prefix + encodeURIComponent("https://cdn.example/vite/shared.chunk.js");
+  for (const marker of ["$module", "%24module"]) {
+    const routed = await sw.buildrouteevent({ request: new Request(url + "?" + marker + "=module&%24io=https%3A%2F%2Fcdn.example") });
+    assert.equal(routed.request.destination, "script");
+    let calls = 0;
+    sw.$scramjetController = { route: async () => ++calls === 1
+      ? new Response("Internal Service Worker Error: stream closed", { status: 500 })
+      : new Response("export default 1", { headers: { "content-length": "2" } }) };
+    const result = sw.stripcontentlength(await sw.routeproxyrequest(routed), routed.request);
+    assert.equal(calls, 2);
+    assert.equal(result.headers.has("content-length"), false);
+    assert.equal(await result.text(), "export default 1");
+  }
+  for (const [status, method, suffix, expected] of [
+    [503, "GET", "?$module=module", 2], [403, "GET", "?$module=module", 1],
+    [404, "GET", "?$module=module", 1], [503, "POST", "?$module=module", 1],
+    [503, "GET", "", 1], [500, "GET", "?$module=module", 1],
+  ]) {
+    let calls = 0;
+    sw.$scramjetController = { route: async () => { calls++; return new Response("upstream", { status }); } };
+    assert.equal((await sw.routeproxyrequest({ request: new Request(url + suffix, { method }) })).status, status);
+    assert.equal(calls, expected);
+  }
+});
+
 test("proxy shims leave HTML-labeled matchmaking replies untouched", async () => {
   const events = {};
   const sw = loadswRuntime("Fixture", undefined, events);

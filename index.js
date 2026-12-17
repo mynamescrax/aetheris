@@ -3005,6 +3005,34 @@ fastify.get("/scramjet/scramjet.js", (_req, reply) => {
       raw = patchsource(raw, broken, fixed, "url.ts startsWith [" + i + "]");
     }
 
+    // A detached window or a frame still at the bare proxy prefix can
+    // decode to an empty location. Keep a valid opaque URL for flag lookups.
+    raw = patchsource(
+      raw,
+      "get url(){return new g.xP(this.unrewriteUrl(this.global.location.href))}",
+      'get url(){return new g.xP(this.unrewriteUrl(this.global.location.href)||"about:blank")}',
+      "empty frame location",
+    );
+    // Dynamic imports accept URL objects and import-map names. Resolve only
+    // URL-like specifiers, and decode proxy URLs before encoding them once.
+    raw = patchsource(
+      raw,
+      'value:function(t,n){let s=new i.xP(n,t).href;return n.includes(":")||n.startsWith("/")||n.startsWith(".")||n.startsWith("..")?r(e.rewriteUrl(s,{isModule:!0})):r(n)}',
+      `value:async function(t,n){
+        n=(0,i.Qf)(n);
+        if(!/^(?:[a-z][a-z0-9+.-]*:|\\/|\\.\\.?\\/)/i.test(n))return r(n);
+        let target;
+        try{target=new i.xP(n)}
+        catch{
+          let base;
+          try{base=new i.xP(e.unrewriteUrl(t||""))}
+          catch{base=e.meta.base}
+          target=new i.xP(n,base);
+        }
+        return r(e.rewriteUrl(e.unrewriteUrl(target.href),{isModule:!0}))
+      }`,
+      "dynamic module URL resolution",
+    );
     // Static module imports resolve against <base href>, which may be a CDN.
     // A path-only prefix sends the proxy request to that CDN instead of us.
     raw = patchsource(

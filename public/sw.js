@@ -556,8 +556,14 @@ function repairrelativeproxyurl(value, referrer) {
   } catch (_) { return null; }
 }
 
+function ismoduleget(req) {
+  return req.method === "GET" && (!req.destination || req.destination === "script") &&
+    /[?&](?:%24|\$)module=module(?:&|$)/.test(req.url);
+}
+
 async function buildrouteevent(event) {
   var req = event.request;
+  var moduleScript = !req.destination && ismoduleget(req);
   var spoof = spoofdesktopua;
   var withbody = hasrequestbody(req);
   var repaired = repairrelativeproxyurl(req.url, req.referrer);
@@ -567,7 +573,7 @@ async function buildrouteevent(event) {
   }
 
   // Nothing to rewrite — hand route() the real FetchEvent untouched.
-  if (!spoof && !withbody && !repaired) return event;
+  if (!spoof && !withbody && !repaired && !moduleScript) return event;
 
   try {
     var headers;
@@ -595,7 +601,8 @@ async function buildrouteevent(event) {
       request: {
         url: repaired || req.url,
         referrer: req.referrer,
-        destination: req.destination,
+        destination: moduleScript ? "script" : req.destination,
+        signal: req.signal,
         mode: req.mode,
         method: req.method,
         body: body,
@@ -1531,6 +1538,27 @@ function keepstreamalive(response, event) {
   });
 }
 
+// A rejected import is remembered for the document lifetime. Give transient
+// gateway failures one more chance before the browser caches the failure.
+async function routeproxyrequest(event) {
+  var req = event.request;
+  if (!ismoduleget(req)) return $scramjetController.route(event);
+  try {
+    var response = await $scramjetController.route(event);
+    if (response.status === 500 && /^text\/plain/i.test(response.headers.get("content-type"))) {
+      var message = await response.clone().text();
+      if (!message.startsWith(SW_ERROR_PREFIX) ||
+          !/network|stream|connection|timed? ?out|failed to fetch/i.test(message)) return response;
+    } else if (![502, 503, 504].includes(response.status)) return response;
+    if (response.body) response.body.cancel().catch(function () {});
+  } catch (error) {
+    if (error.name === "AbortError" || (req.signal && req.signal.aborted)) throw error;
+  }
+  await new Promise(function (resolve) { setTimeout(resolve, 150); });
+  if (req.signal && req.signal.aborted) throw req.signal.reason;
+  return $scramjetController.route(event);
+}
+
 // A recycled worker asks clients to re-register after startup. Requests can
 // arrive first; never let those virtual URLs fall through to the web server.
 async function waitforproxyroute(event) {
@@ -1755,10 +1783,9 @@ self.addEventListener("fetch", function (event) {
         }
         return buildrouteevent(event)
           .then(function (re) {
-            return $scramjetController.route(re);
-          })
-          .then(function (r) {
-            return stripcontentlength(r, event.request);
+            return routeproxyrequest(re).then(function (r) {
+              return stripcontentlength(r, re.request);
+            });
           })
           .then(function (r) {
             return surfacerouteerror(r, event.request);
