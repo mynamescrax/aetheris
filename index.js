@@ -712,6 +712,7 @@ function ratelimitfor(method, path) {
   if (method === "POST" && path === "/api/accounts/logout-others")
     return { group: "account-sessions", limit: 30, perAccount: true, ipLimit: 300 };
   if (method !== "POST") return null;
+  if (path === "/api/chess-diagnostic") return { group: path, limit: 90 };
   if (path === "/api/accounts/register") return { group: path, limit: 30 };
   if (path === "/api/accounts/login") return { group: path, limit: 60 };
   if (path === "/api/report")
@@ -913,6 +914,16 @@ fastify.get("/api/plays/counts", async (req, reply) => {
 // one bump per (fingerprint, game) per minute
 const BUMP_WINDOW = 60_000;
 const playbumps = new Map();
+
+// Accept only fixed categories. Never log client-supplied messages or URLs.
+const chessDiagnostic = /^(?:started|challenge|csp|inspection-error|(?:board|piece):(?:absent|visible|zero|plain|styled)|resource:(?:IMG|LINK|SCRIPT|SOURCE)|js:(?:invalid-url|missing-source|fetch-failed|TypeError|ReferenceError|SyntaxError|RangeError|SecurityError|NetworkError|InvalidStateError|other)|http:(?:themes|images|assets|site):(?:piece|board|image|script|style|font|worker|document|iframe|other):[1-5]\d\d)$/;
+fastify.post("/api/chess-diagnostic", { bodyLimit: 128 }, (req, reply) => {
+  const code = req.body?.code;
+  if (typeof code !== "string" || !chessDiagnostic.test(code))
+    return reply.code(400).send();
+  console.log("[chess-diagnostic]", new Date().toISOString(), code);
+  return reply.code(204).send();
+});
 
 fastify.post("/api/plays/:id", (req, reply) => {
   const { id } = req.params;

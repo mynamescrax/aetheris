@@ -816,6 +816,86 @@
     return { names: names, prefix: prefix };
   }
 
+  // Only the explicit test link enables reports. Never forward page strings.
+  function chessDiagnostics(frame) {
+    if (!frame || !frame.hooks || !location.search ||
+        new URLSearchParams(location.search).get("chessdebug") !== "1") return;
+    var until = Date.now() + 30 * 60 * 1000;
+    var seen = new Set();
+    function report(code) {
+      if (Date.now() > until || seen.has(code) || seen.size >= 48) return;
+      seen.add(code);
+      fetch("/api/chess-diagnostic", {
+        method: "POST", credentials: "omit", referrerPolicy: "no-referrer",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code }),
+      }).catch(function () {});
+    }
+    function chess(host) {
+      return /(^|\.)chess\.com$/i.test(host);
+    }
+    if (frame.hooks.fetch && frame.hooks.fetch.response) {
+      $scramjet.Tap.tap(frame.hooks.fetch.response, function (ctx, props) {
+        var parsed = ctx.parsed;
+        var url = parsed.url;
+        if (!chess(url.hostname) && !/(^|\.)chesscomfiles\.com$/i.test(url.hostname)) return;
+        var kind = /pieces?[/.-]/i.test(url.pathname) ? "piece" :
+          /boards?[/.-]/i.test(url.pathname) ? "board" :
+          /^(image|script|style|font|worker|document|iframe)$/.test(parsed.destination)
+            ? parsed.destination : "other";
+        var group = url.hostname === "assets-themes.chess.com" ? "themes" :
+          url.hostname.startsWith("images.") ? "images" :
+          url.hostname.startsWith("assets-") ? "assets" : "site";
+        var status = props.response.status;
+        if (status >= 400 || kind !== "other" || group === "themes")
+          report("http:" + group + ":" + kind + ":" + status);
+      });
+    }
+    if (!frame.hooks.init) return;
+    $scramjet.Tap.tap(frame.hooks.init.pre, function (ctx) {
+      if (!ctx.client || !chess(ctx.client.url.hostname)) return;
+      var win = ctx.window;
+      var doc = win.document;
+      report("started");
+      function failure(error) {
+        var name = error && error.name;
+        var message = error && error.message;
+        if (typeof message === "string") {
+          if (/invalid url/i.test(message)) report("js:invalid-url");
+          if (/reading ['"]source['"]/.test(message)) report("js:missing-source");
+          if (/failed to fetch|load failed/i.test(message)) report("js:fetch-failed");
+        }
+        report(/^(TypeError|ReferenceError|SyntaxError|RangeError|SecurityError|NetworkError|InvalidStateError)$/.test(name)
+          ? "js:" + name : "js:other");
+      }
+      win.addEventListener("error", function (event) {
+        var tag = event.target && event.target.tagName;
+        if (/^(IMG|LINK|SCRIPT|SOURCE)$/.test(tag)) report("resource:" + tag);
+        else if (event.target === win) failure(event.error);
+      }, true);
+      win.addEventListener("unhandledrejection", function (event) { failure(event.reason); });
+      win.addEventListener("securitypolicyviolation", function () { report("csp"); });
+      function inspectBoard() {
+        try {
+          if (/just a moment|checking your browser/i.test(doc.title)) report("challenge");
+          var board = doc.querySelector("wc-chess-board, chess-board, #board-play-computer, .chessboard, .board");
+          if (!board) return report("board:absent");
+          var root = board.shadowRoot || board;
+          var piece = root.querySelector(".piece");
+          report(board.getBoundingClientRect().width ? "board:visible" : "board:zero");
+          report(win.getComputedStyle(board).backgroundImage === "none" ? "board:plain" : "board:styled");
+          if (!piece) return report("piece:absent");
+          report(piece.getBoundingClientRect().width ? "piece:visible" : "piece:zero");
+          report(win.getComputedStyle(piece).backgroundImage === "none" ? "piece:plain" : "piece:styled");
+        } catch (_) { report("inspection-error"); }
+      }
+      var timer = win.setInterval(function () {
+        if (Date.now() > until) win.clearInterval(timer);
+        else inspectBoard();
+      }, 5000);
+    });
+  }
+
   function installlocalsaves(frame, saves) {
     if (!frame || !frame.hooks || !frame.hooks.init || !$scramjet.Tap) return;
     var nativeStorage = new WeakMap();
@@ -1001,6 +1081,7 @@
           var frame = nativecreate(element, frameoptions);
           rememberframe(frame);
           servelocally(frame);
+          chessDiagnostics(frame);
           installclock(frame);
           installlocalsaves(frame, saves);
           return frame;

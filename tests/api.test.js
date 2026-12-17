@@ -290,6 +290,17 @@ test("simultaneous registrations cannot create two accounts for one device", asy
   assert.deepEqual(results.map((r) => r.status).sort(), [200, 403]);
 });
 
+test("chess diagnostics accept only bounded categories", async () => {
+  const send = (code) => fetch(base + "/api/chess-diagnostic", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code }),
+  });
+  for (const code of ["started", "http:themes:piece:403", "js:TypeError", "piece:plain"])
+    assert.equal((await send(code)).status, 204);
+  for (const code of ["js:private", "started\nsecret", "http:site:image:200?token", ["started"]])
+    assert.equal((await send(code)).status, 400);
+});
+
 test("the shell requires a valid shop visit, a challenge response, and a 200 ms wait", async () => {
   const shell = base + "/app-shell.html";
   const anonymous = await fetch(shell);
