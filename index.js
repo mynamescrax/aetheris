@@ -3033,6 +3033,20 @@ fastify.get("/scramjet/scramjet.js", (_req, reply) => {
       }`,
       "dynamic module URL resolution",
     );
+    // URL.revokeObjectURL accepts non-blob values as no-ops. In an opaque
+    // frame a valid blob:null/id also has no parseable inner URL.
+    raw = patchsource(
+      raw,
+      'function l(e,t,r){let i=new s.xP(e.substring(5));return"blob:"+t.prefix.origin+i.pathname}',
+      'function l(e,t,r){if(!(0,s.AeSw)(e,"blob:"))return e;if((0,s.AeSw)(e,"blob:null/"))return "blob:"+t.prefix.origin+e.slice(9);let i=a(e.substring(5));return i?"blob:"+t.prefix.origin+i.pathname:e}',
+      "safe blob URL revocation",
+    );
+    raw = patchsource(
+      raw,
+      'function A(e,t,r){let i=new s.xP(e.substring(5));return"blob:"+r.origin.origin+i.pathname}',
+      'function A(e,t,r){let i=a(e.substring(5));return i?"blob:"+r.origin.origin+i.pathname:e}',
+      "opaque blob URL creation",
+    );
     // Static module imports resolve against <base href>, which may be a CDN.
     // A path-only prefix sends the proxy request to that CDN instead of us.
     raw = patchsource(

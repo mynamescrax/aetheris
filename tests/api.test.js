@@ -835,6 +835,12 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
     7742: { A: { error: (...args) => errors.push(args) } },
   });
   const urlContext = { prefix: proxyPrefix, interface: { codecDecode: decodeURIComponent } };
+  for (const invalid of ["", "undefined", "blob:", "blob:invalid", "https://site.test/a"]) {
+    assert.equal(urls.$n(invalid, urlContext), invalid);
+  }
+  assert.equal(urls.IP("blob:null/id", urlContext), "blob:null/id");
+  assert.equal(urls.$n("blob:null/id", urlContext), "blob:https://proxy.test/id");
+  assert.equal(urls.$n("blob:https://site.test/id", urlContext), "blob:https://proxy.test/id");
   for (const url of ["/relative/file.js", "https://cdn.test/file.js", "https://proxy.test/load.html?game=test"]) {
     for (let i = 0; i < 50; i++) assert.equal(urls.v2(url, urlContext), url);
   }
