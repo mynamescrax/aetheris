@@ -103,13 +103,13 @@
     "stamp": "20261130.2",
     "hash": "f2de5a2772efce52"
   },
-  "js/movie-proxy-client.js": {
-    "stamp": "20261124.1",
-    "hash": "f9bdf0e369897852"
+  "js/movie-proxy-client.js.v2.js": {
+    "stamp": "20261219.1",
+    "hash": "cb9ff1aa8717ae0b"
   },
-  "js/movie-sources.js": {
-    "stamp": "20261211.1",
-    "hash": "afbf3621f61eff55"
+  "js/movie-sources.js.v2.js": {
+    "stamp": "20261219.1",
+    "hash": "17fcc3d9be3090f6"
   },
   "js/movies-ui.js": {
     "stamp": "20261127.3",

@@ -112,11 +112,34 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     assert.equal(result.statusCode, 200);
     assert.ok(
       result.body.includes(
-        `https://even-vista.b-cdn.net/movie-proxy?url=${encodeURIComponent(`http://relay-fixture.test:${port}/poster.png`)}`,
+        `https://even-vista.b-cdn.net/movie-proxy/v2?url=${encodeURIComponent(`http://relay-fixture.test:${port}/poster.png`)}`,
       ),
       "rewritten asset URLs must stay on the visitor-facing CDN hostname",
     );
+    assert.ok(result.body.includes('window.__MOVIE_PROXY_ROUTE__="/movie-proxy/v2"'));
     assert.ok(!result.body.includes("144.91.64.65"));
+
+    const config = await app.inject({
+      url: "/movie-relay-config.js",
+      headers: {
+        host: "144.91.64.65",
+        "x-aetheris-delivery": "bunny",
+        "cdn-host": "even-vista.b-cdn.net",
+        "x-forwarded-proto": "https",
+      },
+    });
+    assert.equal(config.statusCode, 200);
+    assert.match(config.headers["cache-control"], /no-store/);
+    assert.ok(config.body.includes('window.MOVIE_RELAY_ROUTE = "/movie-proxy/v2";'));
+
+    const viaV2 = await app.inject({
+      url:
+        "/movie-proxy/v2?url=" +
+        encodeURIComponent(`http://relay-fixture.test:${port}/page`),
+      headers: { host: "aetheris.test" },
+    });
+    assert.equal(viaV2.statusCode, 200);
+    assert.ok(viaV2.body.includes("/movie-proxy/v2?url="));
   });
 
   await t.test("WebKit Range probes never truncate HLS playlists", async () => {

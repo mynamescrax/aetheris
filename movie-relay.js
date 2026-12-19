@@ -9,6 +9,9 @@ import { rawClientIp } from "./lib/client-ip.js";
 
 const MAX_REDIRECTS = 5;
 const PROXY_ROUTE = "/movie-proxy";
+// Pull-zone mirrors can keep an old path-keyed cache entry; new Bunny pages
+// use this route so media never lands on a stale /movie-proxy cache record.
+const PROXY_ROUTE_V2 = "/movie-proxy/v2";
 const MAX_TEXT_BYTES = 16 * 1024 * 1024;
 // HTML/CSS is rewritten synchronously, so keep it smaller than JSON/HLS.
 const MAX_DOC_BYTES = 4 * 1024 * 1024;
@@ -38,6 +41,7 @@ const RELAY_HOST_PATHS = [
   ...RELAY_ROUTES,
   "/movie-ping",
   "/js/movie-proxy-client.js",
+  "/js/movie-proxy-client.js.v2.js",
   "/hls-player.html",
   "/js/vendor/hls.min.js",
 ];
@@ -81,6 +85,12 @@ function requestOrigin(req) {
     : forwardedProto?.split(",")[0];
   const proto = requestedProto === "https" ? "https" : req.protocol;
   return new URL(`${proto}://${requestHost(req)}`).origin;
+}
+
+function proxyRouteFor(req) {
+  return req.routeOptions?.url === PROXY_ROUTE_V2 || isBunnyDelivery(req)
+    ? PROXY_ROUTE_V2
+    : PROXY_ROUTE;
 }
 
 const BLOCKED_DOMAINS = new Set([
@@ -358,7 +368,7 @@ function decodeEntities(str) {
 
 function unwrapProxyUrl(rawUrl) {
   let current = decodeEntities(rawUrl ? rawUrl.trim() : "");
-  while (current.includes("/movie-proxy?url=")) {
+  while (/\/movie-proxy(?:\/v2)?\?url=/.test(current)) {
     try {
       const dummyUrl = new URL(current, "http://127.0.0.1");
       const innerParam = dummyUrl.searchParams.get("url");
@@ -529,7 +539,7 @@ function rewriteMarkupAttributes(html, rewriteUrl) {
   return out + rewriteTags(html.slice(last));
 }
 
-function rewriteHtml(html, targetUrl, proxyOrigin) {
+function rewriteHtml(html, targetUrl, proxyOrigin, proxyRoute = PROXY_ROUTE) {
   const baseUrl = new URL(unwrapProxyUrl(targetUrl.href));
   const origin = baseUrl.origin;
   const href = baseUrl.href;
@@ -611,9 +621,9 @@ function rewriteHtml(html, targetUrl, proxyOrigin) {
         const directory =
           parsed.origin +
           parsed.pathname.slice(0, parsed.pathname.lastIndexOf("/"));
-        proxied = `${proxyOrigin}${PROXY_ROUTE}?url=${encodeURIComponent(directory)}/jwplayer.js${parsed.search}`;
+        proxied = `${proxyOrigin}${proxyRoute}?url=${encodeURIComponent(directory)}/jwplayer.js${parsed.search}`;
       } else {
-        proxied = `${proxyOrigin}${PROXY_ROUTE}?url=${encodeURIComponent(abs)}`;
+        proxied = `${proxyOrigin}${proxyRoute}?url=${encodeURIComponent(abs)}`;
       }
       return proxied;
     } catch {
@@ -638,11 +648,13 @@ function rewriteHtml(html, targetUrl, proxyOrigin) {
   // Posters and backdrops often live in inline CSS.
   cleaned = cleaned.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
-    (match, open, css, close) => open + rewriteCss(css, baseUrl) + close,
+    (match, open, css, close) =>
+      open + rewriteCss(css, baseUrl, proxyRoute) + close,
   );
   cleaned = cleaned.replace(
     /\bstyle=(["'])([\s\S]*?)\1/gi,
-    (match, quote, css) => `style=${quote}${rewriteCss(css, baseUrl)}${quote}`,
+    (match, quote, css) =>
+      `style=${quote}${rewriteCss(css, baseUrl, proxyRoute)}${quote}`,
   );
 
   if (upstreamBaseTag) {
@@ -653,7 +665,7 @@ function rewriteHtml(html, targetUrl, proxyOrigin) {
     }
   }
 
-  const scriptTag = `<script>window.__MOVIE_PROXY_TARGET__=${JSON.stringify(href).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ORIGIN__=${JSON.stringify(origin).replace(/</g, "\\u003c")};</script><script src="/js/movie-proxy-client.js?v=20261124.1"></script>`;
+  const scriptTag = `<script>window.__MOVIE_PROXY_TARGET__=${JSON.stringify(href).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ORIGIN__=${JSON.stringify(origin).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ROUTE__=${JSON.stringify(proxyRoute).replace(/</g, "\\u003c")};</script><script src="/js/movie-proxy-client.js.v2.js?v=20261219.1"></script>`;
 
   // Some players (2vcdn.skin) call `$` without loading jQuery, which aborts
   // their boot. Inject full jQuery (they use $.ajax) when the page uses `$(`
@@ -664,7 +676,7 @@ function rewriteHtml(html, targetUrl, proxyOrigin) {
     /\$\s*\(|\$\./.test(cleaned) &&
     !/(var|let|const|function)\s+\$[^a-zA-Z0-9_$]|window\.\$\s*=/.test(cleaned)
   ) {
-    const jqueryUrl = `${proxyOrigin}${PROXY_ROUTE}?url=${encodeURIComponent("https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.3/jquery.min.js")}`;
+    const jqueryUrl = `${proxyOrigin}${proxyRoute}?url=${encodeURIComponent("https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.3/jquery.min.js")}`;
     jqueryTag = `<script src="${jqueryUrl}"></script>`;
   }
 
@@ -700,7 +712,12 @@ function playlistReferer(targetUrl, override) {
   return targetUrl.href;
 }
 
-function rewriteM3u8(playlistText, targetUrl, refererOverride) {
+function rewriteM3u8(
+  playlistText,
+  targetUrl,
+  refererOverride,
+  proxyRoute = PROXY_ROUTE,
+) {
   const baseUrl = new URL(unwrapProxyUrl(targetUrl.href));
   const href = baseUrl.href;
   const referer = playlistReferer(targetUrl, refererOverride);
@@ -718,7 +735,7 @@ function rewriteM3u8(playlistText, targetUrl, refererOverride) {
           const unescapedVal = unwrapProxyUrl(val);
           const abs = new URL(unescapedVal, href).href;
           if (!/^https?:/i.test(abs)) return match;
-          const proxied = `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(referer)}`;
+          const proxied = `${proxyRoute}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(referer)}`;
           return `URI=${quote}${proxied}${quote}`;
         } catch {
           return match;
@@ -730,7 +747,7 @@ function rewriteM3u8(playlistText, targetUrl, refererOverride) {
       try {
         const unescapedLine = unwrapProxyUrl(trimmed);
         const abs = new URL(unescapedLine, href).href;
-        return `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(referer)}`;
+        return `${proxyRoute}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(referer)}`;
       } catch {
         return line;
       }
@@ -742,7 +759,7 @@ function rewriteM3u8(playlistText, targetUrl, refererOverride) {
   return rewritten.join("\n");
 }
 
-function rewriteCss(cssText, targetUrl) {
+function rewriteCss(cssText, targetUrl, proxyRoute = PROXY_ROUTE) {
   const baseUrl = new URL(unwrapProxyUrl(targetUrl.href));
   const href = baseUrl.href;
   // No referer param, same as rewriteJsImports.
@@ -758,7 +775,7 @@ function rewriteCss(cssText, targetUrl) {
         return match;
       try {
         const abs = new URL(unwrapProxyUrl(trimmed), href).href;
-        const proxied = `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}`;
+        const proxied = `${proxyRoute}?url=${encodeURIComponent(abs)}`;
         return `url(${quote}${proxied}${quote})`;
       } catch {
         return match;
@@ -770,7 +787,7 @@ function rewriteCss(cssText, targetUrl) {
     (match, prefix, quote, url) => {
       try {
         const abs = new URL(unwrapProxyUrl(url.trim()), href).href;
-        const proxied = `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}`;
+        const proxied = `${proxyRoute}?url=${encodeURIComponent(abs)}`;
         return `${prefix}${quote}${proxied}${quote}`;
       } catch {
         return match;
@@ -780,7 +797,7 @@ function rewriteCss(cssText, targetUrl) {
   return rewritten;
 }
 
-function rewriteJsImports(jsText, targetUrl) {
+function rewriteJsImports(jsText, targetUrl, proxyRoute = PROXY_ROUTE) {
   const baseUrl = new URL(unwrapProxyUrl(targetUrl.href));
   const href = baseUrl.href;
 
@@ -803,7 +820,7 @@ function rewriteJsImports(jsText, targetUrl) {
           try {
             const abs = new URL(p, `${baseUrl.origin}/`).href;
             return JSON.stringify(
-              `${PROXY_ROUTE.replace(/^\//, "")}?url=${encodeURIComponent(abs)}`,
+              `${proxyRoute.replace(/^\//, "")}?url=${encodeURIComponent(abs)}`,
             );
           } catch {
             return m;
@@ -820,7 +837,7 @@ function rewriteJsImports(jsText, targetUrl) {
     (match, prefix, path, suffix) => {
       try {
         const abs = new URL(path, href).href;
-        const proxied = `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}`;
+        const proxied = `${proxyRoute}?url=${encodeURIComponent(abs)}`;
         return prefix + proxied + suffix;
       } catch {
         return match;
@@ -834,7 +851,7 @@ function rewriteJsImports(jsText, targetUrl) {
     (match, prefix, path, suffix) => {
       try {
         const abs = new URL(path, href).href;
-        const proxied = `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}`;
+        const proxied = `${proxyRoute}?url=${encodeURIComponent(abs)}`;
         return prefix + proxied + suffix;
       } catch {
         return match;
@@ -845,7 +862,7 @@ function rewriteJsImports(jsText, targetUrl) {
   return out;
 }
 
-function rewriteJson(jsonText, targetUrl) {
+function rewriteJson(jsonText, targetUrl, proxyRoute = PROXY_ROUTE) {
   const baseUrl = new URL(unwrapProxyUrl(targetUrl.href));
   const href = baseUrl.href;
   try {
@@ -864,7 +881,7 @@ function rewriteJson(jsonText, targetUrl) {
             try {
               const abs = new URL(unwrapProxyUrl(val), href).href;
               obj[k] =
-                `${PROXY_ROUTE}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(href)}`;
+                `${proxyRoute}?url=${encodeURIComponent(abs)}&referer=${encodeURIComponent(href)}`;
             } catch {
               /* Leave non-URL values untouched. */
             }
@@ -1145,7 +1162,13 @@ export function registerMovieRelay(
   }
   server.register(async function (fastify) {
     fastify.addHook("onRequest", async (req, reply) => {
-      if (req.method === "OPTIONS" || ![PROXY_ROUTE, "/api.php", "/hls-resolve"].includes(req.routeOptions.url)) return;
+      if (
+        req.method === "OPTIONS" ||
+        ![PROXY_ROUTE, PROXY_ROUTE_V2, "/api.php", "/hls-resolve"].includes(
+          req.routeOptions.url,
+        )
+      )
+        return;
       try {
         relaySignals.set(req.raw, await enterRelay(req.raw, reply.raw, rawClientIp(req.raw)));
       } catch (error) {
@@ -1193,13 +1216,14 @@ export function registerMovieRelay(
         (!req.headers["sec-fetch-dest"] || req.headers["sec-fetch-dest"] === "iframe") &&
         typeof req.query.attempt === "string" && /^[a-z0-9-]{1,80}$/.test(req.query.attempt)
         ? req.query.attempt : null;
+      const proxyRoute = proxyRouteFor(req);
       function sendFrameError(status, noticeUrl) {
         const message = status === 451 ? "Unavailable for legal reasons (HTTP 451)." :
           `The provider page could not load (HTTP ${status}).`;
         // The untagged URL shows the provider's full original notice inside the
         // frame on demand. The movies UI switches sources on the posted event;
         // this page itself performs no retries.
-        const notice = noticeUrl ? ` <a href="${PROXY_ROUTE}?url=${encodeURIComponent(noticeUrl)}">Read the provider’s notice</a>` : "";
+        const notice = noticeUrl ? ` <a href="${proxyRoute}?url=${encodeURIComponent(noticeUrl)}">Read the provider’s notice</a>` : "";
         const event = { type: "aetheris-movie-page-error", aid: attemptId, status };
         return reply.code(status).header("Cache-Control", "no-store")
           .header("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; frame-ancestors ${frameAncestors}`)
@@ -1983,7 +2007,12 @@ export function registerMovieRelay(
         (trimmedStart.startsWith("{") || trimmedStart.startsWith("["));
 
       if (isHtml && isRealHtml(rawBody)) {
-        const rewritten = rewriteHtml(rawBody, currentUrl, proxyOrigin);
+        const rewritten = rewriteHtml(
+          rawBody,
+          currentUrl,
+          proxyOrigin,
+          proxyRoute,
+        );
         reply.type("text/html; charset=utf-8");
         reply.raw.setHeader("Content-Type", "text/html; charset=utf-8");
         // CSP backs up the URL hooks for anything they miss.
@@ -1998,13 +2027,18 @@ export function registerMovieRelay(
         reply.header("content-length", Buffer.byteLength(rawBody));
         reply.send(rawBody);
       } else if (isM3u8 || sniffM3u8) {
-        const rewritten = rewriteM3u8(rawBody, currentUrl, customReferer);
+        const rewritten = rewriteM3u8(
+          rawBody,
+          currentUrl,
+          customReferer,
+          proxyRoute,
+        );
         reply.type("application/vnd.apple.mpegurl");
         reply.raw.setHeader("Content-Type", "application/vnd.apple.mpegurl");
         reply.header("content-length", Buffer.byteLength(rewritten));
         reply.send(rewritten);
       } else if (isJson || sniffJson) {
-        const rewritten = rewriteJson(rawBody, currentUrl);
+        const rewritten = rewriteJson(rawBody, currentUrl, proxyRoute);
         if (
           upstreamRes.statusCode === 200 &&
           req.method === "GET" &&
@@ -2020,13 +2054,13 @@ export function registerMovieRelay(
         reply.header("content-length", Buffer.byteLength(rewritten));
         reply.send(rewritten);
       } else if (isCss) {
-        const rewritten = rewriteCss(rawBody, currentUrl);
+        const rewritten = rewriteCss(rawBody, currentUrl, proxyRoute);
         reply.type("text/css; charset=utf-8");
         reply.raw.setHeader("Content-Type", "text/css; charset=utf-8");
         reply.header("content-length", Buffer.byteLength(rewritten));
         reply.send(rewritten);
       } else if (isJs) {
-        const rewritten = rewriteJsImports(rawBody, currentUrl);
+        const rewritten = rewriteJsImports(rawBody, currentUrl, proxyRoute);
         reply.type("application/javascript; charset=utf-8");
         reply.raw.setHeader(
           "Content-Type",
@@ -2048,19 +2082,21 @@ export function registerMovieRelay(
       }
     };
 
-    fastify.route({
-      method: ["GET", "HEAD", "POST"],
-      url: PROXY_ROUTE,
-      handler: handleMovieProxy,
-    });
-    fastify.options(PROXY_ROUTE, (_req, reply) =>
-      reply
-        .header("Access-Control-Allow-Origin", "*")
-        .header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
-        .header("Access-Control-Allow-Headers", "Content-Type, Range, Accept")
-        .code(204)
-        .send(),
-    );
+    for (const route of [PROXY_ROUTE, PROXY_ROUTE_V2]) {
+      fastify.route({
+        method: ["GET", "HEAD", "POST"],
+        url: route,
+        handler: handleMovieProxy,
+      });
+      fastify.options(route, (_req, reply) =>
+        reply
+          .header("Access-Control-Allow-Origin", "*")
+          .header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+          .header("Access-Control-Allow-Headers", "Content-Type, Range, Accept")
+          .code(204)
+          .send(),
+      );
+    }
 
     // Videm fetches subtitles from a worker, outside the client hooks, so
     // `/api.php?a=sub&ref=...` lands here. Only subtitle requests are served.
@@ -2193,7 +2229,12 @@ export function registerMovieRelay(
         }
         if (!playlistText) throw new Error("Playlist is not an m3u8 document");
         // Rewrite against the post-redirect URL (the signed master).
-        const rewritten = rewriteM3u8(playlistText, finalUrl || playlistUrl);
+        const rewritten = rewriteM3u8(
+          playlistText,
+          finalUrl || playlistUrl,
+          undefined,
+          proxyRouteFor(req),
+        );
         console.log(
           `[movie-proxy] hls-resolve ${type} ${id} -> ${playlistUrl.host}${playlistUrl.pathname.slice(0, 32)}`,
         );
@@ -2222,10 +2263,19 @@ export function registerMovieRelay(
         }
         origin = `${proto}://${relayHost}`;
       }
+      const route = proxyRouteFor(req);
       reply
-        .header("Cache-Control", "no-cache")
+        .header(
+          "Cache-Control",
+          route === PROXY_ROUTE_V2 ? "no-store" : "no-cache",
+        )
         .type("application/javascript; charset=utf-8")
-        .send(`window.MOVIE_RELAY_ORIGIN = ${JSON.stringify(origin)};\n`);
+        .send(
+          `window.MOVIE_RELAY_ORIGIN = ${JSON.stringify(origin)};\n` +
+            (route === PROXY_ROUTE_V2
+              ? `window.MOVIE_RELAY_ROUTE = ${JSON.stringify(route)};\n`
+              : ""),
+        );
     });
 
     // Diagnostic beacon from the relay client and movies UI.

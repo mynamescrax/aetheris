@@ -10,10 +10,14 @@ var MOVIE_RELAY_ORIGIN =
   typeof window.MOVIE_RELAY_ORIGIN === "string"
     ? window.MOVIE_RELAY_ORIGIN
     : "";
+var MOVIE_RELAY_ROUTE =
+  typeof window.MOVIE_RELAY_ROUTE === "string"
+    ? window.MOVIE_RELAY_ROUTE
+    : "/movie-proxy";
 
 function relayUrl(upstream) {
   return (
-    MOVIE_RELAY_ORIGIN + "/movie-proxy?url=" + encodeURIComponent(upstream)
+    MOVIE_RELAY_ORIGIN + MOVIE_RELAY_ROUTE + "?url=" + encodeURIComponent(upstream)
   );
 }
 

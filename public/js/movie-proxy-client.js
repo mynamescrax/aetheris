@@ -2,8 +2,12 @@
   if (window.__MOVIE_PROXY_INIT__) return;
   window.__MOVIE_PROXY_INIT__ = true;
 
-  var PROXY_ROUTE = "/movie-proxy";
-  var CLIENT_VERSION = "20261124.1";
+  var PROXY_ROUTE =
+    typeof window.__MOVIE_PROXY_ROUTE__ === "string" &&
+    /^\/movie-proxy(?:\/v2)?$/.test(window.__MOVIE_PROXY_ROUTE__)
+      ? window.__MOVIE_PROXY_ROUTE__
+      : "/movie-proxy";
+  var CLIENT_VERSION = "20261219.1";
   // Cap error beacons so a provider stuck in an error loop can't flood us.
   var MAX_ERROR_BEACONS = 25;
   var errorBeacons = 0;
@@ -287,6 +291,7 @@
     }
     if (
       trimmed.startsWith(PROXY_ROUTE) ||
+      trimmed.includes(PROXY_ROUTE + "?url=") ||
       trimmed.includes("/movie-proxy?url=") ||
       trimmed.includes(location.host + PROXY_ROUTE)
     ) {

@@ -141,7 +141,7 @@ https:// {
 	@movierelay host m.aetheris.win
 	handle @movierelay {
 		header -X-Frame-Options
-		@relaypaths path /movie-proxy /movie-proxy/* /api.php /hls-resolve /movie-ping /js/movie-proxy-client.js /hls-player.html /js/vendor/hls.min.js
+		@relaypaths path /movie-proxy /movie-proxy/* /api.php /hls-resolve /movie-ping /js/movie-proxy-client.js /js/movie-proxy-client.js.v2.js /hls-player.html /js/vendor/hls.min.js
 		handle @relaypaths {
 			reverse_proxy http://127.0.0.1:{$AETHERIS_PORT:8080}
 		}

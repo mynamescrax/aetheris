@@ -2664,6 +2664,13 @@ fastify.addHook("onSend", async (req, reply, payload) => {
         : "no-store",
     );
   } else if (
+    path === "/js/movie-proxy-client.js.v2.js" ||
+    path === "/js/movie-sources.js.v2.js"
+  ) {
+    // Query strings do not vary a pull-zone cache key; keep these dynamic
+    // movie scripts uncached so old copies cannot pin clients to an old route.
+    reply.header("Cache-Control", "no-store");
+  } else if (
     reply.getHeader("Cache-Control") !== "no-store" &&
     String(reply.getHeader("content-type") || "").includes("text/html")
   ) {
