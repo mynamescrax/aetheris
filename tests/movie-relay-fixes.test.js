@@ -180,6 +180,7 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     const result = await app.inject(path("/random-mime"));
     assert.equal(result.statusCode, 200);
     assert.equal(result.headers["content-type"], "application/octet-stream");
+    assert.equal(result.headers["cache-control"], "no-store");
     assert.deepEqual(result.rawPayload, randomMimeTs);
   });
 

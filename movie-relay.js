@@ -1706,6 +1706,10 @@ export function registerMovieRelay(
           passthrough[k] = v;
         }
         if (forcedMime) passthrough["content-type"] = forcedMime;
+        // Pull-zone CDNs (Bunny mirrors) cache by path: never let upstream
+        // segment cache headers pin one dynamic /movie-proxy response there.
+        passthrough["cache-control"] = "no-store";
+        delete passthrough["age"];
         passthrough["access-control-allow-origin"] = "*";
         passthrough["access-control-allow-methods"] =
           "GET, HEAD, POST, OPTIONS";
