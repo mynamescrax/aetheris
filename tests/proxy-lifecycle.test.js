@@ -129,12 +129,12 @@ test("a hung transport download falls back without waiting for the network", asy
     if (urls.length === 1) return new Promise(() => {});
     return Promise.resolve({ default: class { async init() {} } });
   };
-  const pending = c.window.internals.create("wss://example.com/wisp/");
+  const pending = c.window.internals.create("wss://example.com/rt/");
   assert.equal(timers.size, 1);
   timers.values().next().value();
   assert.equal((await pending).name, "epoxy");
-  assert.match(urls[0], /^\/libcurl\/index\.js\?v=/);
-  assert.match(urls[1], /^\/epoxy\/index\.js\?v=/);
+  assert.match(urls[0], /^\/v\/t2\/index\.js\?v=/);
+  assert.match(urls[1], /^\/v\/t1\/index\.js\?v=/);
   assert.equal(timers.size, 0);
 });
 
@@ -469,7 +469,7 @@ test("TLS failover completing after reset closes its replacement", async () => {
       },
     },
     transport,
-    "wss://example.com/wisp/",
+    "wss://example.com/rt/",
     "libcurl",
   );
   const request = transport.request(
@@ -507,7 +507,7 @@ test("concurrent TLS failures share a replacement and replay every download", as
   c.window.internals.install(
     { setTransport() {} },
     transport,
-    "wss://example.com/wisp/",
+    "wss://example.com/rt/",
     "libcurl",
   );
   const urls = [
@@ -542,7 +542,7 @@ test("a failed replacement startup does not permanently disable TLS recovery", a
   c.window.internals.install(
     { setTransport() {} },
     transport,
-    "wss://example.com/wisp/",
+    "wss://example.com/rt/",
     "libcurl",
   );
   const url = new URL("https://cdn.example/a");
@@ -583,7 +583,7 @@ test("stream transfer probe detects both supported and Safari-style rejected tra
   );
   const start = server.indexOf("function cantransferstream()");
   const end = server.indexOf(
-    'fastify.get("/controller/controller.api.js"',
+    'fastify.get("/v/r/api.js"',
     start,
   );
   const probe = server.slice(start, end) + "cantransferstream()";

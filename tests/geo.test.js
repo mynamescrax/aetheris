@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  countryFromCode,
   countryflag,
   createGeoResolver,
   formattopcountries,
@@ -9,10 +10,15 @@ import {
   topcountries,
 } from "../lib/geo.js";
 
-test("country flags and ip helpers", () => {
+test("country flags, edge codes and ip helpers", () => {
   assert.equal(countryflag("US"), "🇺🇸");
   assert.equal(countryflag("ie"), "🇮🇪");
   assert.equal(countryflag(""), "🏳️");
+  assert.deepEqual(countryFromCode("gb"), { code: "GB", name: "United Kingdom" });
+  assert.equal(countryFromCode("XX"), null);
+  assert.equal(countryFromCode("T1"), null);
+  assert.equal(countryFromCode("ZZ"), null);
+  assert.equal(countryFromCode(""), null);
   assert.equal(normalizeip("::ffff:8.8.8.8"), "8.8.8.8");
   for (const ip of [
     "127.0.0.1",

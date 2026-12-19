@@ -56,3 +56,21 @@ test("expired short windows are removed before live long windows at capacity", (
   assert.equal(consume("long", 1, 60000).allowed, true);
   assert.equal(consume("long", 1, 60000).allowed, false);
 });
+
+test("check inspects limits without allocating entries and reset clears them", () => {
+  let time = 0;
+  const consume = createRateLimiter({ maxEntries: 2, now: () => time });
+  assert.deepEqual(consume.check("missing", 1), { blocked: false, retryAfter: 0 });
+  consume("a", 2, 10000);
+  assert.deepEqual(consume.check("a", 2), { blocked: false, retryAfter: 0 });
+  consume("a", 2, 10000);
+  assert.deepEqual(consume.check("a", 2), { blocked: true, retryAfter: 10 });
+  // Checking unknown keys must not evict live keys.
+  assert.equal(consume.check("b", 1).blocked, false);
+  assert.equal(consume.check("c", 1).blocked, false);
+  assert.equal(consume.check("a", 2).blocked, true);
+  consume.reset("a");
+  assert.equal(consume.check("a", 2).blocked, false);
+  time = 10001;
+  assert.equal(consume("a", 1, 5000).allowed, true);
+});

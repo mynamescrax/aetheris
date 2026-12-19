@@ -44,15 +44,21 @@ test("disconnected queued relay requests never gain admission", async () => {
   replacement.response.emit("close");
 });
 
-test("raw relay IPs trust only the local proxy's rightmost validated hop", () => {
-  const ip = (peer, forwarded) =>
+test("raw relay IPs trust only the local proxy's validated forwarded headers", () => {
+  const ip = (peer, forwarded, cf) =>
     rawClientIp({
       socket: { remoteAddress: peer },
-      headers: { "x-forwarded-for": forwarded },
+      headers: {
+        ...(forwarded !== undefined ? { "x-forwarded-for": forwarded } : {}),
+        ...(cf !== undefined ? { "cf-connecting-ip": cf } : {}),
+      },
     });
   assert.equal(ip("203.0.113.8", "192.0.2.1"), "203.0.113.8");
+  assert.equal(ip("203.0.113.8", "192.0.2.1", "198.51.100.9"), "203.0.113.8");
   assert.equal(ip("::ffff:203.0.113.8", "192.0.2.1"), "203.0.113.8");
   assert.equal(ip("127.0.0.1", "spoofed, 192.0.2.1"), "192.0.2.1");
+  assert.equal(ip("127.0.0.1", "172.71.0.1", "198.51.100.9"), "198.51.100.9");
+  assert.equal(ip("127.0.0.1", "172.71.0.1", "not-an-ip"), "172.71.0.1");
   assert.equal(ip("::1", "192.0.2.1, ::ffff:192.0.2.2"), "192.0.2.2");
   assert.equal(ip("127.0.0.1", "not-an-ip"), "127.0.0.1");
 });

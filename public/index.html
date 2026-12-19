@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-plain>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -7,6 +7,7 @@
     <meta name="description" content="Fieldmark Stationery offers lay-flat notebooks, writing paper, and illustrated postcards." />
     <meta name="theme-color" content="#f3efe3" />
     <meta name="visit-challenge" content="SHELL_VISIT_CHALLENGE" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23242d23'/%3E%3Cpath d='M9 8h14v16H9z' fill='none' stroke='%23f3efe3' stroke-width='2.2'/%3E%3Cpath d='M12 13h8M12 17h6' stroke='%23f3efe3' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
     <style>
       body {
         margin: 0;
@@ -40,6 +41,25 @@
         letter-spacing: -0.055em;
       }
 
+      .catalog-btn {
+        margin-top: 24px;
+        padding: 12px 22px;
+        border: 1px solid #242d23;
+        border-radius: 4px;
+        background: #242d23;
+        color: #f3efe3;
+        font: 500 15px/1 Georgia, serif;
+        cursor: pointer;
+      }
+
+      .catalog-btn:hover {
+        opacity: 0.9;
+      }
+
+      .catalog-btn:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
     </style>
   </head>
   <body>
@@ -48,20 +68,23 @@
       <section>
         <h1 id="first-visit-title">Paper goods for everyday use.</h1>
         <p>Lay-flat notebooks, writing paper, and illustrated postcards.</p>
+        <button id="enter" class="catalog-btn" type="button">Browse catalog</button>
       </section>
       <button id="retry" type="button" hidden>Retry loading</button>
     </main>
     <script>
       (function () {
-        var key = "aetheris-first-visit-seen";
+        var key = "fm_visited";
         var seen;
         try {
           seen = localStorage.getItem(key);
         } catch (_) {}
 
+        var enter = document.getElementById("enter");
         var retry = document.getElementById("retry");
         var current = document.querySelector('meta[name="visit-challenge"]').content;
         var cdnKey = "fieldmark-cdn-visit";
+        var loading = false;
 
         async function requestShell(material) {
           var separator = material.indexOf(".");
@@ -70,12 +93,12 @@
           var proof = Array.from(new Uint8Array(digest), function (byte) {
             return byte.toString(16).padStart(2, "0");
           }).join("");
-          var url = "./app-shell.html";
+          var url = "./catalog/view";
           var options = {
             redirect: "error",
             signal: AbortSignal.timeout(10000),
           };
-          if (separator < 0) options.headers = { "X-Shell-Proof": proof };
+          if (separator < 0) options.headers = { "X-Catalog-Token": proof };
           else url += "/" + material.slice(separator + 1) + "/" + proof;
           var response = await fetch(url, options);
           if (response.status === 425) {
@@ -86,6 +109,9 @@
         }
 
         async function loadPage() {
+          if (loading) return;
+          loading = true;
+          enter.disabled = true;
           retry.disabled = true;
           var html;
           var material = current;
@@ -106,6 +132,8 @@
               throw new Error("Page unavailable");
             html = await response.text();
           } catch (_) {
+            loading = false;
+            enter.disabled = false;
             retry.hidden = false;
             retry.disabled = false;
             return;
@@ -120,9 +148,39 @@
           document.close();
         }
 
+        enter.addEventListener("click", loadPage);
         retry.addEventListener("click", loadPage);
-        if (seen) loadPage();
-        else requestAnimationFrame(function () { setTimeout(loadPage, 200); });
+        if (seen) {
+          loadPage();
+        } else {
+          // Wait for real human input so non-interactive scanners only see the storefront.
+          var readyAt = Date.now() + 200;
+          var moves = 0;
+          var lastMove = 0;
+          function trigger(event) {
+            if (!event || !event.isTrusted) return;
+            if (event.type === "pointermove") {
+              var now = Date.now();
+              if (now - lastMove < 80) return;
+              lastMove = now;
+              if (++moves < 3) return;
+            }
+            detach();
+            var wait = Math.max(0, readyAt - Date.now());
+            if (wait) setTimeout(loadPage, wait);
+            else loadPage();
+          }
+          function detach() {
+            document.removeEventListener("pointerdown", trigger, true);
+            document.removeEventListener("keydown", trigger, true);
+            document.removeEventListener("touchstart", trigger, true);
+            document.removeEventListener("pointermove", trigger, true);
+          }
+          document.addEventListener("pointerdown", trigger, true);
+          document.addEventListener("keydown", trigger, true);
+          document.addEventListener("touchstart", trigger, true);
+          document.addEventListener("pointermove", trigger, true);
+        }
       })();
     </script>
   </body>

@@ -84,23 +84,6 @@ for inspection/manual cleanup; the latter can contain environment secrets.
 Code rollback does not restore earlier database contents or `.env` edits, so
 take a backup before deployments that migrate data or configuration.
 
-### isolating TikTok
-
-Create a DNS record for `t.aetheris.win` pointing at your server (or change the
-TikTok vhost in `Caddyfile` to your hostname), then configure:
-
-```dotenv
-TIKTOK_RELAY_HOST=t.aetheris.win
-TIKTOK_EMBEDDERS=https://aetheris.win,https://balf-games.xyz
-```
-
-The main page loads a cross-origin frame; that origin serves no account APIs or
-site assets. Legacy gateway URLs redirect there, and status messages are checked
-against the frame's origin and window. Add every site alias to `TIKTOK_EMBEDDERS`.
-When the hostname is unset, legacy same-origin behavior remains for compatibility:
-it is **not isolated from account tokens or browser storage**. Deploying the code
-alone does not enable isolation; DNS, Caddy and the environment must agree.
-
 ## development
 
 ```bash

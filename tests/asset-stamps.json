@@ -60,20 +60,20 @@
     "hash": "2d615dd6252a5940"
   },
   "js/ad-spoof.js": {
-    "stamp": "20261106.2",
-    "hash": "49bebe38bc015176"
+    "stamp": "20261219.1",
+    "hash": "83987814fa30e047"
   },
   "js/ai.js": {
-    "stamp": "20261127.2",
-    "hash": "513402dde63ab065"
+    "stamp": "20261219.1",
+    "hash": "a99830dbde500db2"
   },
   "js/apps.js": {
     "stamp": "20261118.1",
     "hash": "ec1db3aaa602ae66"
   },
   "js/cache-reset.js": {
-    "stamp": "20261127.2",
-    "hash": "9f9561cbf152ac58"
+    "stamp": "20261219.1",
+    "hash": "e3b2f3492f89bb87"
   },
   "js/chat-notifications.js": {
     "stamp": "20261115.1",
@@ -132,15 +132,15 @@
     "hash": "bfdcb0a91c86712c"
   },
   "js/scramjet-init.js": {
-    "stamp": "20261217.6",
-    "hash": "ec24f9a9b03799d0"
+    "stamp": "20261219.1",
+    "hash": "f268d0e3df12a4be"
   },
   "js/settings.js": {
     "stamp": "20261103.1",
     "hash": "316d47c840787b14"
   },
   "js/site-core.js": {
-    "stamp": "20261210.1",
+    "stamp": "20261219.2",
     "hash": "99477f8e554f859f"
   },
   "js/theme.js": {

@@ -8,6 +8,7 @@ import {
   readlinkSync,
   renameSync,
 } from "node:fs";
+import { writeFile, rename } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
@@ -51,12 +52,14 @@ import {
   GROUP_MSG_MAX,
 } from "./lib/groups.js";
 import {
+  countryFromCode,
   createGeoResolver,
   formattopcountries,
   normalizeip,
   topcountries,
 } from "./lib/geo.js";
 import { websocketOriginAllowed } from "./lib/ws-origin.js";
+import { rawClientIp } from "./lib/client-ip.js";
 
 const _require = createRequire(import.meta.url);
 const epoxypath = dirname(_require.resolve("@mercuryworkshop/epoxy-transport"));
@@ -102,10 +105,9 @@ const DUMMY_HASH = await hashpw("aetheris-login-timing-equalizer");
 
 // --- helpers ---
 
-// req.ip honours X-Forwarded-For only from the local Caddy (see trustProxy).
-// Never parse that header by hand: its leftmost entries are client-supplied.
+// Trust Cloudflare/forwarded headers only from local Caddy (see lib/client-ip.js).
 function getclientip(req) {
-  return req.ip;
+  return rawClientIp(req.raw);
 }
 
 function isvaliddeviceid(id) {
@@ -373,6 +375,7 @@ const FLUSH_DELAY = 5_000;
 
 let playscache = null;
 let playsdirty = false;
+let playsflushing = false;
 let flushtimer = null;
 
 function loadplays() {
@@ -385,7 +388,7 @@ function loadplays() {
   return playscache;
 }
 
-function flushplays() {
+function flushplayssync() {
   if (!playsdirty || !playscache) return;
   try {
     const tmp = `${playsfile}.${process.pid}.${Date.now()}.tmp`;
@@ -397,13 +400,32 @@ function flushplays() {
   }
 }
 
+async function flushplays() {
+  if (!playsdirty || !playscache || playsflushing) return;
+  playsflushing = true;
+  playsdirty = false;
+  const payload = JSON.stringify(playscache);
+  try {
+    const tmp = `${playsfile}.${process.pid}.${Date.now()}.tmp`;
+    await writeFile(tmp, payload);
+    await rename(tmp, playsfile);
+  } catch (err) {
+    playsdirty = true;
+    console.error("failed to flush plays:", err);
+  } finally {
+    playsflushing = false;
+    if (playsdirty) scheduleflush();
+  }
+}
+
 function scheduleflush() {
   playsdirty = true;
-  if (flushtimer) return;
+  if (flushtimer || playsflushing) return;
   flushtimer = setTimeout(() => {
     flushtimer = null;
-    flushplays();
+    void flushplays();
   }, FLUSH_DELAY);
+  flushtimer.unref?.();
 }
 
 function bumpplay(id) {
@@ -415,7 +437,7 @@ function bumpplay(id) {
 if (!existsSync(playsfile)) {
   playscache = {};
   playsdirty = true;
-  flushplays();
+  flushplayssync();
 }
 
 // --- wisp / proxy ---
@@ -524,7 +546,7 @@ function handleupgrade(req, socket, head) {
   // TikTok gateway relay (see lib/tiktok-gateway.js)
   if (upgradeTikTok(req, socket, head)) return;
 
-  if (req.url.endsWith("/wisp/")) {
+  if (req.url.endsWith("/rt/")) {
     // otherwise any website could use visitors' browsers to drive our TCP relay
     if (!websocketOriginAllowed(req)) {
       console.log(
@@ -565,7 +587,27 @@ function handleupgrade(req, socket, head) {
 // growden.io-only WebSocket proxy for bare /wsproxy/<host> URLs, which the
 // Caddyfile's @wsproxy matcher (it needs a path after the host) misses.
 // Keep the two in sync.
+const WSPROXY_MAX = 128;
+const WSPROXY_MAX_PER_IP = 16;
+const WSPROXY_IDLE_MS = 60_000;
+const wsproxyServer = new WebSocketServer({
+  noServer: true,
+  maxPayload: 1024 * 1024,
+});
+const wsproxyPerIp = new Map();
+let wsproxyCount = 0;
+
 function proxywsconnection(req, socket, head) {
+  if (!websocketOriginAllowed(req)) {
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    return;
+  }
+  const ip = rawClientIp(req);
+  const fromIp = wsproxyPerIp.get(ip) || 0;
+  if (wsproxyCount >= WSPROXY_MAX || fromIp >= WSPROXY_MAX_PER_IP) {
+    socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+    return;
+  }
   const path = req.url.slice("/wsproxy/".length);
   const slash = path.indexOf("/");
   const hostport = slash === -1 ? path : path.slice(0, slash);
@@ -588,11 +630,34 @@ function proxywsconnection(req, socket, head) {
       throw new Error("Invalid WebSocket target");
     upstream = new WebSocket(target, {
       headers: { origin: "https://growden.io" },
+      maxPayload: 1024 * 1024,
     });
   } catch {
     socket.destroy();
     return;
   }
+
+  wsproxyCount++;
+  wsproxyPerIp.set(ip, fromIp + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    wsproxyCount--;
+    const n = (wsproxyPerIp.get(ip) || 1) - 1;
+    if (n <= 0) wsproxyPerIp.delete(ip);
+    else wsproxyPerIp.set(ip, n);
+  };
+
+  let idleTimer = null;
+  const bumpIdle = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      upstream.terminate();
+      socket.end();
+    }, WSPROXY_IDLE_MS);
+    idleTimer.unref?.();
+  };
 
   const timeout = setTimeout(() => {
     upstream.terminate();
@@ -601,13 +666,15 @@ function proxywsconnection(req, socket, head) {
 
   upstream.on("open", () => {
     clearTimeout(timeout);
-    const wss = new WebSocketServer({ noServer: true });
-    wss.handleUpgrade(req, socket, head, (browser) => {
+    bumpIdle();
+    wsproxyServer.handleUpgrade(req, socket, head, (browser) => {
       browser.on("message", (data, isBinary) => {
+        bumpIdle();
         if (upstream.readyState === WebSocket.OPEN)
           upstream.send(data, { binary: isBinary });
       });
       upstream.on("message", (data, isBinary) => {
+        bumpIdle();
         if (browser.readyState === WebSocket.OPEN)
           browser.send(data, { binary: isBinary });
       });
@@ -619,11 +686,15 @@ function proxywsconnection(req, socket, head) {
   });
   socket.once("close", () => {
     clearTimeout(timeout);
+    clearTimeout(idleTimer);
+    release();
     upstream.terminate();
   });
 
   upstream.on("error", (err) => {
     clearTimeout(timeout);
+    clearTimeout(idleTimer);
+    release();
     console.error("ws proxy error:", err.message);
     socket.end();
   });
@@ -663,6 +734,22 @@ function savemoviereport() {
   } catch (err) {
     console.error("failed to save movie report:", err);
   }
+}
+if (moviereport.enabled) {
+  let savingReport = false;
+  setInterval(async () => {
+    if (savingReport) return;
+    savingReport = true;
+    try {
+      const tmp = `${moviereportfile}.${process.pid}.${Date.now()}.tmp`;
+      await writeFile(tmp, JSON.stringify(moviereport.serialize()));
+      await rename(tmp, moviereportfile);
+    } catch (err) {
+      console.error("failed to save movie report:", err);
+    } finally {
+      savingReport = false;
+    }
+  }, 10 * 60_000).unref?.();
 }
 
 // MOVIE_RELAY_HOST moves the relay to its own origin; see movie-relay.js.
@@ -813,6 +900,13 @@ fastify.get("/online", (req, reply) => {
   }
   clients.add(res);
   res.aetherisip = ip;
+  const edgeCode =
+    req.headers["cf-connecting-ip"]
+      ? req.headers["cf-ipcountry"]
+      : bunnyDelivery(req)
+        ? req.headers["cdn-requestcountrycode"]
+        : "";
+  res.aetheriscountry = countryFromCode(edgeCode);
   sseperip.set(ip, (sseperip.get(ip) || 0) + 1);
   if (clientid) clientids.set(res, clientid);
   broadcastcount();
@@ -847,12 +941,21 @@ fastify.get("/wisp-status", (req, reply) => {
 });
 
 // Discovery for the public relay: what it is, where the docs are, and the limits it enforces.
-fastify.get("/eos-relay", (_req, reply) => {
+const SAFE_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i;
+function publicHost(req) {
+  if (bunnyDelivery(req)) {
+    const cdnHost = String(req.headers["cdn-host"] || "").trim();
+    if (SAFE_HOST.test(cdnHost)) return cdnHost;
+    return "aetheris.win";
+  }
+  return req.headers.host || "aetheris.win";
+}
+fastify.get("/eos-relay", (req, reply) => {
   reply.header("Cache-Control", "no-store").send({
     relay: "eos",
     protocol: 1,
     docs: "/relay-api.html",
-    endpoint: "wss://" + (_req.headers.host || "aetheris.win") + "/eos-relay",
+    endpoint: "wss://" + publicHost(req) + "/eos-relay",
     alias: "/relay",
     options: ["room", "maxSessions", "idle"],
     limits: eosrelay.limits(),
@@ -913,7 +1016,7 @@ fastify.get("/api/plays/counts", async (req, reply) => {
 
 // one bump per (fingerprint, game) per minute
 const BUMP_WINDOW = 60_000;
-const playbumps = new Map();
+const consumePlayBump = createRateLimiter({ maxEntries: 20_000 });
 
 // Accept only fixed categories. Never log client-supplied messages or URLs.
 const chessDiagnostic = /^(?:started|challenge|csp|inspection-error|(?:board|piece):(?:absent|visible|zero|plain|styled)|resource:(?:IMG|LINK|SCRIPT|SOURCE)|js:(?:invalid-url|missing-source|fetch-failed|TypeError|ReferenceError|SyntaxError|RangeError|SecurityError|NetworkError|InvalidStateError|other)|http:(?:themes|images|assets|site):(?:piece|board|image|script|style|font|worker|document|iframe|other):[1-5]\d\d)$/;
@@ -935,20 +1038,8 @@ fastify.post("/api/plays/:id", (req, reply) => {
   const fp = isvaliddeviceid(deviceid)
     ? `dev:${deviceid}`
     : `ip:${getclientip(req)}`;
-  const key = `${fp}|${id}`;
-  const now = Date.now();
-  const last = playbumps.get(key) || 0;
-
-  if (now - last < BUMP_WINDOW)
+  if (!consumePlayBump(`${fp}|${id}`, 1, BUMP_WINDOW).allowed)
     return reply.send({ ok: true, throttled: true });
-  playbumps.set(key, now);
-
-  if (playbumps.size > 20_000) {
-    const cutoff = now - BUMP_WINDOW;
-    for (const [k, ts] of playbumps) {
-      if (ts < cutoff) playbumps.delete(k);
-    }
-  }
 
   bumpplay(id);
   reply.send({ ok: true });
@@ -962,12 +1053,13 @@ const STATS_WEBHOOK_URL = process.env.STATS_WEBHOOK_URL || "";
 const STATS_INTERVAL = 5 * 60 * 1000;
 const georesolver = createGeoResolver();
 
-// one IP per distinct online person, deduped the same way as onlinecount()
-function onlinepeopleips() {
+// one entry per distinct online person, deduped the same way as onlinecount()
+function onlinepeople() {
   const people = new Map();
   for (const res of clients) {
     const key = clientids.get(res) || res;
-    if (!people.has(key)) people.set(key, res.aetherisip);
+    if (!people.has(key))
+      people.set(key, { ip: res.aetherisip, country: res.aetheriscountry || null });
   }
   return [...people.values()];
 }
@@ -978,9 +1070,8 @@ const LOGIN_WINDOW = 5 * 60 * 1000;
 const MAX_LOGIN_PER_IP_USER = 10; // attempts per (IP, username) per window
 const MAX_LOGIN_FAILS_PER_IP = 50; // failed attempts per IP per window
 
-const reporttimes = new Map();
-const loginattempts = new Map(); // "ip|username" -> attempts
-const loginfailsbyip = new Map(); // ip -> failed attempts
+const consumeReport = createRateLimiter({ maxEntries: 5000 });
+const consumeLogin = createRateLimiter({ maxEntries: 10_000 });
 
 fastify.post("/api/report", async (req, reply) => {
   const { game, issue, steps, notes, url, deviceId: deviceid } = req.body || {};
@@ -988,13 +1079,11 @@ fastify.post("/api/report", async (req, reply) => {
   const ratelimitkey = isvaliddeviceid(deviceid)
     ? `fp:${deviceid}`
     : `ip:${getclientip(req)}`;
-  const now = Date.now();
-  const remaining =
-    REPORT_COOLDOWN - (now - (reporttimes.get(ratelimitkey) || 0));
-  if (remaining > 0)
+  const reportState = consumeReport.check(ratelimitkey, 1);
+  if (reportState.blocked)
     return reply.code(429).send({
       ok: false,
-      error: `Too many reports. Try again in ${Math.ceil(remaining / 1000)}s.`,
+      error: `Too many reports. Try again in ${reportState.retryAfter}s.`,
     });
 
   if (
@@ -1024,13 +1113,7 @@ fastify.post("/api/report", async (req, reply) => {
       error: "Bug reporting is not configured on this server.",
     });
 
-  reporttimes.set(ratelimitkey, now);
-  if (reporttimes.size > 5000) {
-    const cutoff = now - REPORT_COOLDOWN;
-    for (const [k, ts] of reporttimes) {
-      if (ts < cutoff) reporttimes.delete(k);
-    }
-  }
+  consumeReport(ratelimitkey, 1, REPORT_COOLDOWN);
 
   const fields = [
     {
@@ -1105,10 +1188,11 @@ async function poststats() {
 
   let countriesvalue = "No location data yet";
   try {
-    const ips = onlinepeopleips();
-    const lookup = await georesolver.resolve(ips);
+    const people = onlinepeople();
+    const missing = people.filter((p) => !p.country).map((p) => p.ip);
+    const lookup = missing.length ? await georesolver.resolve(missing) : new Map();
     const top = topcountries(
-      ips.map((ip) => lookup.get(normalizeip(ip))),
+      people.map((p) => p.country || lookup.get(normalizeip(p.ip))),
       5,
     );
     countriesvalue = formattopcountries(top);
@@ -1221,27 +1305,14 @@ async function finishaccountdeletion(lc, victim) {
 // --- account creation rate limiting (each account is a file on disk) ---
 const REGISTER_WINDOW = 60 * 1000;
 const MAX_REGISTER_PER_FP = 3;
-const registerattempts = new Map();
+const consumeRegister = createRateLimiter({ maxEntries: 10_000 });
 
 function registerallowed(req) {
   const { deviceId: deviceid } = req.body || {};
   const fp = isvaliddeviceid(deviceid)
     ? `dev:${deviceid}`
     : `ip:${getclientip(req)}`;
-  const now = Date.now();
-  const entry = registerattempts.get(fp) || { count: 0, windowstart: now };
-  if (now - entry.windowstart > REGISTER_WINDOW) {
-    entry.count = 0;
-    entry.windowstart = now;
-  }
-  entry.count++;
-  registerattempts.set(fp, entry);
-  if (registerattempts.size > 10_000) {
-    for (const [k, v] of registerattempts) {
-      if (v.windowstart < now - REGISTER_WINDOW) registerattempts.delete(k);
-    }
-  }
-  return entry.count <= MAX_REGISTER_PER_FP;
+  return consumeRegister(fp, MAX_REGISTER_PER_FP, REGISTER_WINDOW).allowed;
 }
 
 // new passwords only; login still accepts the old 4-character minimum
@@ -1423,45 +1494,23 @@ fastify.post("/api/accounts/login", async (req, reply) => {
       .send({ ok: false, error: "Invalid username or password format." });
 
   const userlc = String(username).toLowerCase();
-  const pairkey = `${ip}|${userlc}`;
+  const pairkey = `pair:${ip}|${userlc}`;
+  const failkey = `fail:${ip}`;
 
-  // returns the live entry for key, starting a new window if it expired
-  function loginentry(map, key) {
-    const now = Date.now();
-    let entry = map.get(key);
-    if (!entry || now - entry.windowstart > LOGIN_WINDOW) {
-      entry = { count: 0, windowstart: now };
-      map.set(key, entry);
-      if (map.size > 10_000) {
-        for (const [k, v] of map)
-          if (now - v.windowstart > LOGIN_WINDOW) map.delete(k);
-      }
-    }
-    return entry;
-  }
-
-  const pair = loginentry(loginattempts, pairkey);
-  const ipfails = loginentry(loginfailsbyip, ip);
-  const blocked =
-    pair.count >= MAX_LOGIN_PER_IP_USER
-      ? pair
-      : ipfails.count >= MAX_LOGIN_FAILS_PER_IP
-        ? ipfails
-        : null;
-  if (blocked) {
-    const retryafter = Math.max(
-      1,
-      Math.ceil((LOGIN_WINDOW - (Date.now() - blocked.windowstart)) / 1000),
-    );
+  const pairState = consumeLogin.check(pairkey, MAX_LOGIN_PER_IP_USER);
+  const ipState = pairState.blocked
+    ? pairState
+    : consumeLogin.check(failkey, MAX_LOGIN_FAILS_PER_IP);
+  if (ipState.blocked) {
     return reply
       .code(429)
-      .header("Retry-After", retryafter)
+      .header("Retry-After", ipState.retryAfter)
       .send({
         ok: false,
-        error: `Too many login attempts. Try again in ${retryafter}s.`,
+        error: `Too many login attempts. Try again in ${ipState.retryAfter}s.`,
       });
   }
-  pair.count++;
+  consumeLogin(pairkey, MAX_LOGIN_PER_IP_USER, LOGIN_WINDOW);
 
   const user = await withuserlock(userlc, async () => {
     const u = await readuser(userlc);
@@ -1484,13 +1533,13 @@ fastify.post("/api/accounts/login", async (req, reply) => {
   });
 
   if (!user) {
-    loginentry(loginfailsbyip, ip).count++;
+    consumeLogin(failkey, MAX_LOGIN_FAILS_PER_IP, LOGIN_WINDOW);
     return reply
       .code(401)
       .send({ ok: false, error: "Invalid username or password." });
   }
 
-  loginattempts.delete(pairkey);
+  consumeLogin.reset(pairkey);
   reply.send({ ok: true, token: user.token, username: user.user.username });
 });
 
@@ -2582,7 +2631,7 @@ fastify.addHook("onSend", async (req, reply, payload) => {
     reply.header("Cross-Origin-Embedder-Policy", "require-corp");
   }
 
-  if (path === "/sw.js" || path === "/register-sw.js") {
+  if (path === "/v/w.js" || path === "/register-sw.js") {
     reply.header("Cache-Control", "no-store");
   } else if (path.startsWith("/assets/games/")) {
     // game builds are large (30MB+ Unity wasm) and rarely change. The page
@@ -2601,7 +2650,7 @@ fastify.addHook("onSend", async (req, reply, payload) => {
         "public, max-age=604800, stale-while-revalidate=86400",
       );
     }
-  } else if (/^\/(scramjet|controller|libcurl|epoxy)\//.test(path)) {
+  } else if (/^\/v\/(?:c|r|t1|t2)\//.test(path)) {
     // Proxy engine bundles. The client asks for them with a ?v= that changes
     // with the serve-time patches (PROXY_ENGINE_VERSION in
     // scramjet-init.js). An unversioned URL is still requested by clients that
@@ -2663,16 +2712,17 @@ fastify.addHook("onSend", async (req, reply, payload) => {
   if (path.endsWith(".wasm")) reply.header("Content-Type", "application/wasm");
 
   // match the path only, so a query string can't add CORS headers to /api/*
-  if (/\/(scramjet|controller|libcurl)\//.test(path)) {
+  if (/^\/v\/(?:c|r|t1|t2)\//.test(path)) {
     reply.header("Cross-Origin-Resource-Policy", "cross-origin");
     reply.header("Access-Control-Allow-Origin", "*");
   }
 
   // Show the pages an opaque relay URL: a game page should not advertise
-  // which CDN it pulls from. Only pages small enough to hold in memory are
-  // rewritten; the big ones carry no relay URLs.
+  // which CDN it pulls from. Only game HTML pages small enough to hold in
+  // memory are rewritten; site shell pages never carry relay URLs.
   const contenttype = String(reply.getHeader("content-type") || "");
   if (
+    path.startsWith("/assets/games/") &&
     contenttype.includes("text/html") &&
     payload &&
     typeof payload.pipe === "function"
@@ -2739,17 +2789,14 @@ function epoxytransport() {
   return patchedepoxy;
 }
 
-fastify.get("/epoxy/index.js", (_req, reply) =>
-  sendtransport(reply, epoxytransport()),
-);
-fastify.get("/epoxy/index.mjs", (_req, reply) =>
+fastify.get("/v/t1/index.js", (_req, reply) =>
   sendtransport(reply, epoxytransport()),
 );
 
 // libcurl-transport needs no patch; serving its entry point explicitly gives it
 // a cacheable .js URL instead of relying on the static mount for .mjs.
 let libcurltransport = null;
-fastify.get("/libcurl/index.js", (_req, reply) => {
+fastify.get("/v/t2/index.js", (_req, reply) => {
   if (!libcurltransport) {
     libcurltransport = readFileSync(join(libcurlPath, "index.mjs"), "utf8");
   }
@@ -2772,8 +2819,18 @@ const legacybrowsercompat =
   "globalThis.BroadcastChannel=B}" +
   "})();\n";
 
+function stripSourceMap(source) {
+  return source.replace(/\n?\/\/# sourceMappingURL=[^\n]*\s*$/, "");
+}
+
+let scramjetwasm = null;
+fastify.get("/v/c/core.wasm", (_req, reply) => {
+  if (!scramjetwasm) scramjetwasm = readFileSync(join(scramjetPath, "scramjet.wasm"));
+  reply.type("application/wasm").send(scramjetwasm);
+});
+
 let patchedscramjetcore = null;
-fastify.get("/scramjet/scramjet.js", (_req, reply) => {
+fastify.get("/v/c/core.js", (_req, reply) => {
   if (!patchedscramjetcore) {
     let raw = readFileSync(join(scramjetPath, "scramjet.js"), "utf8");
 
@@ -3089,7 +3146,7 @@ fastify.get("/scramjet/scramjet.js", (_req, reply) => {
       }),e.Trap(["Element.prototype.innerHTML","ShadowRoot.prototype.innerHTML"],{`,
       "dynamic styles and shadow DOM",
     );
-    patchedscramjetcore = legacybrowsercompat + raw;
+    patchedscramjetcore = legacybrowsercompat + stripSourceMap(raw);
   }
   reply.type("application/javascript").send(patchedscramjetcore);
 });
@@ -3120,7 +3177,7 @@ function cantransferstream() {
     }
   }
 }
-fastify.get("/controller/controller.api.js", (_req, reply) => {
+fastify.get("/v/r/api.js", (_req, reply) => {
   if (!patchedcontrollerapi) {
     let raw = readFileSync(
       join(scramjetControllerPath, "controller.api.js"),
@@ -3158,15 +3215,35 @@ fastify.get("/controller/controller.api.js", (_req, reply) => {
       '.catch(e=>{(e&&e.message==="No frame found for request")||console.error(e),this.sendRaw(',
       "controller RPC log",
     );
-    patchedcontrollerapi = legacybrowsercompat + raw;
+    patchedcontrollerapi = legacybrowsercompat + stripSourceMap(raw);
   }
   reply.type("application/javascript").send(patchedcontrollerapi);
+});
+
+let controllersw = null;
+fastify.get("/v/r/sw.js", (_req, reply) => {
+  if (!controllersw) {
+    controllersw = stripSourceMap(
+      readFileSync(join(scramjetControllerPath, "controller.sw.js"), "utf8"),
+    );
+  }
+  reply.type("application/javascript").send(controllersw);
+});
+
+let controllerinject = null;
+fastify.get("/v/r/inject.js", (_req, reply) => {
+  if (!controllerinject) {
+    controllerinject = stripSourceMap(
+      readFileSync(join(scramjetControllerPath, "controller.inject.js"), "utf8"),
+    );
+  }
+  reply.type("application/javascript").send(controllerinject);
 });
 
 const shopPage = readFileSync(new URL("./public/index.html", import.meta.url), "utf8");
 const shellPage = readFileSync(new URL("./views/app-shell.html", import.meta.url));
 const shellKey = randomBytes(32);
-const shellCookie = "aetheris_shell_visit";
+const shellCookie = "fm_session";
 const shellWait = 200;
 const shellMaxAge = 24 * 60 * 60;
 
@@ -3183,7 +3260,7 @@ function parseShellVisit(token) {
 }
 
 function shellVisit(req) {
-  const cookie = /(?:^|;\s*)aetheris_shell_visit=([^;]+)/.exec(req.headers.cookie || "");
+  const cookie = /(?:^|;\s*)fm_session=([^;]+)/.exec(req.headers.cookie || "");
   return parseShellVisit(cookie?.[1]);
 }
 
@@ -3228,37 +3305,51 @@ function serveShell(reply, visit, proof) {
 
 fastify.get("/", serveShop);
 fastify.get("/index.html", serveShop);
-fastify.get("/app-shell.html", (req, reply) => {
+fastify.get("/favicon.ico", (_req, reply) => reply.code(204).send());
+fastify.get("/robots.txt", (_req, reply) =>
+  reply.type("text/plain; charset=utf-8").send("User-agent: *\nDisallow: /\n"),
+);
+fastify.get("/sw.js", (_req, reply) =>
+  reply.code(404).type("text/plain; charset=utf-8").send("Not found"),
+);
+fastify.get("/v/w.js", (_req, reply) =>
+  reply
+    .header("Service-Worker-Allowed", "/")
+    .header("Cache-Control", "no-store")
+    .sendFile("sw.js"),
+);
+fastify.get("/catalog/view", (req, reply) => {
   const visit = req.headers["sec-fetch-site"] === "same-origin" && shellVisit(req);
-  return serveShell(reply, visit, req.headers["x-shell-proof"]);
+  return serveShell(reply, visit, req.headers["x-catalog-token"]);
 });
-fastify.get("/app-shell.html/:ticket/:proof", (req, reply) => {
+fastify.get("/catalog/view/:ticket/:proof", (req, reply) => {
   const visit = bunnyDelivery(req) && parseShellVisit(req.params.ticket);
   return serveShell(reply, visit, req.params.proof);
 });
 
+function sameOriginReferer(req) {
+  const raw = req.headers.referer;
+  if (typeof raw !== "string" || !raw) return false;
+  try {
+    return new URL(raw).host.toLowerCase() === publicHost(req).toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+for (const page of ["/links.html", "/home.html", "/search.html", "/cheats.html", "/settings.html"]) {
+  fastify.get(page, (req, reply) => {
+    const allowed =
+      req.headers["sec-fetch-site"] === "same-origin" ||
+      !!shellVisit(req) ||
+      sameOriginReferer(req) ||
+      (page === "/search.html" && Boolean(req.query?.q));
+    if (!allowed) return reply.header("Cache-Control", "no-store").redirect("/", 302);
+    return reply.sendFile(page.slice(1));
+  });
+}
+
 fastify.register(fastifyStatic, { root: publicpath, decorateReply: true });
-// /scramjet/ and /controller/ are the controller package's default prefixes
-fastify.register(fastifyStatic, {
-  root: scramjetPath,
-  prefix: "/scramjet/",
-  decorateReply: false,
-});
-fastify.register(fastifyStatic, {
-  root: scramjetControllerPath,
-  prefix: "/controller/",
-  decorateReply: false,
-});
-fastify.register(fastifyStatic, {
-  root: libcurlPath,
-  prefix: "/libcurl/",
-  decorateReply: false,
-});
-fastify.register(fastifyStatic, {
-  root: epoxypath,
-  prefix: "/epoxy/",
-  decorateReply: false,
-});
 fastify.setNotFoundHandler((_req, reply) =>
   reply.code(404).type("text/html").sendFile("404.html"),
 );
@@ -3274,7 +3365,7 @@ fastify.server.on("listening", () => {
 
 async function shutdown() {
   console.log("shutting down");
-  flushplays();
+  flushplayssync();
   savemoviereport();
   // open WebSockets can keep close() pending
   setTimeout(() => process.exit(0), 3000).unref();

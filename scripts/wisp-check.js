@@ -1,7 +1,7 @@
 // Post-deploy proxy check, run by deploy.sh after the restart:
 //   node scripts/wisp-check.js [port]
 // 1. asks the app which Wisp engine is live (/wisp-status, loopback only)
-// 2. opens a real Wisp stream through /wisp/ to example.com:80 and expects
+// 2. opens a real Wisp stream through /rt/ to example.com:80 and expects
 //    an HTTP response back.
 // Exit 0 = proxy works on wispurr, 2 = proxy works but fell back to wisp-js,
 // 1 = proxy is broken.
@@ -20,7 +20,7 @@ function packet(type, streamid, payload) {
 // Resolves with the first bytes the target sent back through the relay.
 export function wispprobe(base, { host = TARGET_HOST, port = TARGET_PORT, timeoutMs = 8000 } = {}) {
   return new Promise((resolve, reject) => {
-    const url = base.replace(/^http/, "ws").replace(/\/$/, "") + "/wisp/";
+    const url = base.replace(/^http/, "ws").replace(/\/$/, "") + "/rt/";
     const ws = new WebSocket(url, { headers: { Origin: base.replace(/\/$/, "") } });
     ws.binaryType = "nodebuffer";
     const timer = setTimeout(() => {

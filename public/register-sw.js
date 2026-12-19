@@ -1,6 +1,6 @@
 "use strict";
 
-var SW_PATH = "./sw.js";
+var SW_PATH = "/v/w.js";
 var UPDATE_POLL = 30 * 60 * 1000;
 var registrationPromise = null;
 

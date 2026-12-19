@@ -21,10 +21,10 @@ test("proxy engine URLs carry a version so a cached bundle can't outlive a deplo
     "utf8",
   );
   assert.match(source, /var PROXY_ENGINE_VERSION = "\d{8}\.\d+"/);
-  assert.match(source, /\/scramjet\/scramjet\.js\?v=" \+ PROXY_ENGINE_VERSION/);
+  assert.match(source, /\/v\/c\/core\.js\?v=" \+ PROXY_ENGINE_VERSION/);
   assert.match(
     source,
-    /\/controller\/controller\.api\.js\?v=" \+ PROXY_ENGINE_VERSION/,
+    /\/v\/r\/api\.js\?v=" \+ PROXY_ENGINE_VERSION/,
   );
 });
 

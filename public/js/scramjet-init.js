@@ -10,10 +10,10 @@
   // edge node that cached the old copy keeps the old same-origin guard (which
   // aborts every local game) until its cache expires. The server marks a
   // versioned URL immutable and an unversioned one no-cache.
-  var PROXY_ENGINE_VERSION = "20261217.6";
-  var SCRAMJET_CORE_SRC = "/scramjet/scramjet.js?v=" + PROXY_ENGINE_VERSION;
+  var PROXY_ENGINE_VERSION = "20261219.1";
+  var SCRAMJET_CORE_SRC = "/v/c/core.js?v=" + PROXY_ENGINE_VERSION;
   var SCRAMJET_CONTROLLER_SRC =
-    "/controller/controller.api.js?v=" + PROXY_ENGINE_VERSION;
+    "/v/r/api.js?v=" + PROXY_ENGINE_VERSION;
   // Keep this in sync with settings.js's transport default. Apple devices
   // get epoxy because libcurl's WASM build does not start there.
   var APPLE_UA_CHECK =
@@ -126,7 +126,7 @@
 
   // A stalled module fetch must not prevent the alternate transport starting.
   function loadtransport(name) {
-    var path = name === "epoxy" ? "/epoxy/index.js" : "/libcurl/index.js";
+    var path = name === "epoxy" ? "/v/t1/index.js" : "/v/t2/index.js";
     return withtimeout(
       import(path + "?v=" + PROXY_ENGINE_VERSION),
       TRANSPORT_INIT_TIMEOUT,
@@ -383,7 +383,7 @@
                 "Service-worker registration failed. Try the recovery page.",
               );
           } else {
-            await navigator.serviceWorker.register("/sw.js", {
+            await navigator.serviceWorker.register("/v/w.js", {
               scope: "/",
               updateViaCache: "none",
             });
@@ -537,8 +537,7 @@
     "/css/",
     // The engine the controller injects into every proxied frame. Serving it
     // from the page's own cache keeps ~1MB per frame off wisp.
-    "/scramjet/",
-    "/controller/",
+    "/v/",
   ];
 
   function localpath(url) {
@@ -985,7 +984,7 @@
         (location.protocol === "https:" ? "wss" : "ws") +
         "://" +
         location.host +
-        "/wisp/";
+        "/rt/";
 
       // These four legs are independent: the engine bundles, the service
       // worker, the legacy-save merge and the transport's fetch client. Run
@@ -1039,8 +1038,8 @@
           config: {
             scramjetPath: SCRAMJET_CORE_SRC,
             injectPath:
-              "/controller/controller.inject.js?v=" + PROXY_ENGINE_VERSION,
-            wasmPath: "/scramjet/scramjet.wasm?v=" + PROXY_ENGINE_VERSION,
+              "/v/r/inject.js?v=" + PROXY_ENGINE_VERSION,
+            wasmPath: "/v/c/core.wasm?v=" + PROXY_ENGINE_VERSION,
           },
           // allowInvalidJs: scripts the rewriter can't parse are passed
           // through instead of failing, so more sites keep working.

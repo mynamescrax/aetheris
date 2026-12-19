@@ -302,22 +302,39 @@ test("chess diagnostics accept only bounded categories", async () => {
 });
 
 test("the shell requires a valid shop visit, a challenge response, and a 200 ms wait", async () => {
-  const shell = base + "/app-shell.html";
+  const shell = base + "/catalog/view";
   const anonymous = await fetch(shell);
   assert.equal(anonymous.status, 403);
   assert.equal(anonymous.headers.get("cache-control"), "no-store");
   assert.equal((await fetch(base + "/views/app-shell.html")).status, 404);
+  assert.equal((await fetch(base + "/app-shell.html")).status, 404);
+  assert.equal((await fetch(base + "/favicon.ico")).status, 204);
+  const robots = await fetch(base + "/robots.txt");
+  assert.equal(robots.status, 200);
+  assert.match(robots.headers.get("content-type") || "", /^text\/plain/);
+  assert.doesNotMatch(await robots.text(), /aetheris/i);
+  for (const legacy of ["/sw.js", "/scramjet/scramjet.js", "/controller/controller.sw.js", "/epoxy/index.js", "/libcurl/index.js"])
+    assert.equal((await fetch(base + legacy)).status, 404, legacy);
+  const worker = await fetch(base + "/v/w.js");
+  assert.equal(worker.status, 200);
+  assert.equal(worker.headers.get("service-worker-allowed"), "/");
+  assert.equal(worker.headers.get("cache-control"), "no-store");
+  assert.equal((await fetch(base + "/links.html", { redirect: "manual" })).status, 302);
+  assert.equal((await fetch(base + "/links.html", { headers: { "sec-fetch-site": "same-origin" } })).status, 200);
 
   const shop = await fetch(base + "/");
   assert.equal(shop.headers.get("cache-control"), "no-store");
   const header = shop.headers.get("set-cookie");
+  assert.match(header, /^fm_session=/);
   assert.match(header, /HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(header, /aetheris/i);
   const cookie = header.split(";")[0];
   const html = await shop.text();
   assert.match(html, /<title>Fieldmark Stationery/);
+  assert.doesNotMatch(html, /aetheris/i);
   const challenge = html.match(/name="visit-challenge" content="([a-f0-9]{64})"/)[1];
   const proof = createHash("sha256").update(challenge).digest("hex");
-  const request = { cookie, "sec-fetch-site": "same-origin", "x-shell-proof": proof };
+  const request = { cookie, "sec-fetch-site": "same-origin", "x-catalog-token": proof };
   const early = await fetch(shell, { headers: request });
   assert.equal(early.status, 425);
   assert.equal(early.headers.get("retry-after"), "1");
@@ -330,20 +347,21 @@ test("the shell requires a valid shop visit, a challenge response, and a 200 ms 
   assert.equal((await fetch(shell, { headers: { ...request, cookie: otherCookie } })).status, 403);
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal((await fetch(shell, { headers: { cookie } })).status, 403);
-  assert.equal((await fetch(shell, { headers: { cookie, "x-shell-proof": proof } })).status, 403);
-  assert.equal((await fetch(shell, { headers: { ...request, "x-shell-proof": "0".repeat(64) } })).status, 403);
+  assert.equal((await fetch(shell, { headers: { cookie, "x-catalog-token": proof } })).status, 403);
+  assert.equal((await fetch(shell, { headers: { ...request, "x-catalog-token": "0".repeat(64) } })).status, 403);
   const allowed = await fetch(shell, { headers: request });
   assert.equal(allowed.status, 200);
   assert.equal(allowed.headers.get("cache-control"), "no-store");
   assert.match(await allowed.text(), /id="mainframe"/);
   const revisit = await fetch(base + "/index.html", { headers: { cookie } });
   assert.equal(revisit.headers.get("set-cookie"), null);
+  assert.equal((await fetch(base + "/links.html", { headers: { cookie } })).status, 200);
 });
 
 test("the Bunny origin can serve the challenge without forwarding cookies or proof headers", async () => {
-  const edgeGet = (path) => new Promise((resolve, reject) => {
+  const edgeGet = (path, extra = {}) => new Promise((resolve, reject) => {
     httpGet(base + path, {
-      headers: { Host: "144.91.64.65", "X-Aetheris-Delivery": "bunny" },
+      headers: { Host: "144.91.64.65", "X-Aetheris-Delivery": "bunny", ...extra },
     }, (response) => {
       const chunks = [];
       response.on("data", (chunk) => chunks.push(chunk));
@@ -355,11 +373,18 @@ test("the Bunny origin can serve the challenge without forwarding cookies or pro
       response.on("error", reject);
     }).on("error", reject);
   });
+  const eos = await edgeGet("/eos-relay", { "Cdn-Host": "mirror.example.net" });
+  assert.equal(eos.status, 200);
+  assert.equal(JSON.parse(eos.html).endpoint, "wss://mirror.example.net/eos-relay");
+  // Old Safari (< 16.4) on Bunny sends same-origin Referer without Sec-Fetch-Site.
+  assert.equal((await edgeGet("/home.html", { "Cdn-Host": "mirror.example.net" })).status, 302);
+  assert.equal((await edgeGet("/home.html", { "Cdn-Host": "mirror.example.net", Referer: "https://mirror.example.net/" })).status, 200);
+  assert.equal((await edgeGet("/home.html", { "Cdn-Host": "mirror.example.net", Referer: "https://evil.example/" })).status, 302);
   const shop = await edgeGet("/");
   assert.equal(shop.headers["set-cookie"], undefined);
   const [, challenge, ticket] = shop.html.match(/name="visit-challenge" content="([a-f0-9]{64})\.([^"]+)"/);
   const proof = createHash("sha256").update(challenge).digest("hex");
-  const path = `/app-shell.html/${ticket}/${proof}`;
+  const path = `/catalog/view/${ticket}/${proof}`;
   assert.equal((await edgeGet(path)).status, 425);
   assert.equal((await fetch(base + path)).status, 403);
   await new Promise((resolve) => setTimeout(resolve, 200));
@@ -367,7 +392,7 @@ test("the Bunny origin can serve the challenge without forwarding cookies or pro
   assert.equal(shell.status, 200);
   assert.equal(shell.headers["cache-control"], "no-store");
   assert.match(shell.html, /id="mainframe"/);
-  assert.equal((await edgeGet("/app-shell.html")).status, 403);
+  assert.equal((await edgeGet("/catalog/view")).status, 403);
 });
 
 test("password recovery requires the code and answer, consumes the code, and revokes sessions", async () => {
@@ -695,7 +720,7 @@ test("image relay rejects missing and non-public targets", async () => {
 test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
   const prefix = '(()=>{if(typeof Object.hasOwn!=="function")';
 
-  const core = await fetch(base + "/scramjet/scramjet.js");
+  const core = await fetch(base + "/v/c/core.js");
   assert.equal(core.status, 200);
   assert.match(core.headers.get("content-type") || "", /javascript/);
   const coretext = await core.text();
@@ -803,7 +828,7 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
       Object.defineProperty(target, key, { get });
   };
   wasmFactory({}, wasm, wasmRequire);
-  const wasmResponse = await fetch(base + "/scramjet/scramjet.wasm");
+  const wasmResponse = await fetch(base + "/v/c/core.wasm");
   wasm.QR({ module: new WebAssembly.Module(await wasmResponse.arrayBuffer()) });
   const rewriter = new wasm.LW();
   const javascript = engineModule(6549, 5657, {
@@ -924,7 +949,7 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
   target.dispatchEvent(new Event("probe"));
   assert.equal(calls, 2, "both listeners can be removed");
 
-  const controller = await fetch(base + "/controller/controller.api.js");
+  const controller = await fetch(base + "/v/r/api.js");
   assert.equal(controller.status, 200);
   assert.match(controller.headers.get("content-type") || "", /javascript/);
   const controllertext = await controller.text();
@@ -1087,7 +1112,7 @@ test("wisp rejects cross-origin WebSocket upgrades and accepts same-origin ones"
   const wsBase = base.replace("http:", "ws:");
 
   await new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsBase + "/wisp/", {
+    const ws = new WebSocket(wsBase + "/rt/", {
       headers: { origin: "https://evil.example" },
     });
     const timer = setTimeout(
@@ -1109,7 +1134,7 @@ test("wisp rejects cross-origin WebSocket upgrades and accepts same-origin ones"
 
   // same-origin clients still complete the upgrade
   await new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsBase + "/wisp/", {
+    const ws = new WebSocket(wsBase + "/rt/", {
       headers: { origin: base },
     });
     const timer = setTimeout(

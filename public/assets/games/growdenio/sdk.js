@@ -41,10 +41,10 @@
 
 	function patchWsUrl(url) {
 		if (typeof url !== 'string') return url;
-		// Convert wss://fra-2.growden.io:443/path to wss://aetheris.win/wisp/#wss://fra-2.growden.io:443/path
+		// Convert wss://fra-2.growden.io:443/path to wss://aetheris.win/rt/#wss://fra-2.growden.io:443/path
 		for (const server of WS_SERVERS) {
 			if (url.includes(server)) {
-				const wispUrl = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/wisp/';
+				const wispUrl = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/rt/';
 				console.log('[SDK] Routing WebSocket through Wisp:', url);
 				// Use BareMux/Wisp to proxy the WebSocket
 				return url; // Let Wisp handle it via the transport

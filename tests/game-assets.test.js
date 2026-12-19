@@ -1414,3 +1414,50 @@ test("an aborted download closes its temp file and frees the descriptor", async 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("streamed chunked assets without Content-Length stop at maxFileBytes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aetheris-assets-cap-"));
+  const app = Fastify();
+  const limit = 5 * 1024 * 1024;
+  let pulled = 0;
+  registerGameAssets(app, {
+    cacheDir: dir,
+    maxFileBytes: limit,
+    fetchimpl: async () => {
+      const body = new ReadableStream({
+        pull(controller) {
+          pulled++;
+          controller.enqueue(new Uint8Array(512 * 1024));
+        },
+      });
+      return new Response(body, { headers: { "content-type": "application/octet-stream" } });
+    },
+  });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  const { port } = app.server.address();
+  try {
+    let received = 0;
+    let errored = false;
+    await new Promise((resolve) => {
+      const req = http.get(
+        { host: "127.0.0.1", port, path: "/game-assets/m/jsdelivr/gh/u/r@main/huge.bin" },
+        (res) => {
+          res.on("data", (chunk) => { received += chunk.length; });
+          res.on("error", () => { errored = true; resolve(); });
+          res.on("end", resolve);
+          res.on("close", resolve);
+        },
+      );
+      req.on("error", () => { errored = true; resolve(); });
+    });
+    assert.ok(received <= limit, `received ${received} exceeded ${limit}`);
+    assert.ok(errored || pulled <= 16, "stream stopped once cap was reached");
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline && readdirSync(dir).length > 0)
+      await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(readdirSync(dir), [], "oversized stream is never committed to disk cache");
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

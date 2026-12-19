@@ -179,3 +179,52 @@ for (const scenario of [
     assert.equal(readdirSync(join(app, ".releases")).length, 1);
   });
 }
+
+test("deploy.sh prunes older releases and deploy-state directories after success", { skip: !available }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aetheris-deploy-prune-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const app = join(dir, "app"), bin = join(dir, "bin"), payload = join(dir, "payload");
+  mkdirSync(join(app, ".releases"), { recursive: true });
+  mkdirSync(bin);
+  mkdirSync(join(payload, "scripts"), { recursive: true });
+  for (let i = 1; i <= 4; i++) {
+    mkdirSync(join(app, ".releases", `2026010${i}T000000Z-old${i}`));
+    mkdirSync(join(app, `.deploy-state.old${i}`));
+  }
+  copyFileSync(new URL("../deploy.sh", import.meta.url), join(app, "deploy.sh"));
+  writeFileSync(join(app, ".env"), "PORT=8181\n");
+  writeFileSync(join(app, "index.js"), "old code");
+  writeFileSync(join(payload, "index.js"), "new code");
+  writeFileSync(join(payload, "Caddyfile"), "new config {$AETHERIS_PORT:8080}");
+  writeFileSync(join(dir, "caddy.conf"), "old config");
+  const stub = (name, body) =>
+    writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  stub("git", `case "$1" in rev-parse) printf '%040d\\n' 1;; archive) tar -cf - -C "$PAYLOAD" .;; esac`);
+  stub("pnpm", `exit 0`);
+  stub("caddy", `exit 0`);
+  stub("pm2", `if [[ "$1" == jlist ]]; then echo '[]'; fi`);
+  stub("node", `if [[ "$2" == snapshot ]]; then cat >/dev/null; echo '{}' > "$4"; elif [[ "$2" == release ]]; then echo '{}' > "$9"; fi`);
+  stub("curl", `echo '{"release":"0000000000000000000000000000000000000001"}'`);
+  stub("ln", `printf '%s' "$2" > "$3"`);
+  stub("sleep", `exit 0`);
+  const harness = join(dir, "run.sh");
+  writeFileSync(harness, 'export PATH="$STUBS:$PATH"\nexec bash "$APP_DIR/deploy.sh"\n');
+  const result = spawnSync(bash, [posix(harness)], {
+    cwd: dir,
+    encoding: "utf8",
+    timeout: 10000,
+    env: {
+      ...process.env,
+      APP_DIR: posix(app),
+      PORT: "",
+      KEEP_RELEASES: "2",
+      DEPLOY_HEALTH_HOST: "fixture.example",
+      STUBS: posix(bin),
+      PAYLOAD: posix(payload),
+      CADDY_CONFIG: posix(join(dir, "caddy.conf")),
+    },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readdirSync(join(app, ".releases")).length, 2);
+  assert.equal(readdirSync(app).filter((n) => n.startsWith(".deploy-state.")).length, 2);
+});

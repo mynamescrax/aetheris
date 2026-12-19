@@ -6,16 +6,52 @@
 import { exec }             from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { connect }          from "node:net";
-import { dirname }          from "node:path";
-import { fileURLToPath }    from "node:url";
+import { dirname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify }        from "node:util";
 
 const execAsync = promisify(exec);
 
+export function finishDowntimeWindow(stateEntry, nowMs) {
+  const downtimeMs = Math.max(0, nowMs - stateEntry.since);
+  stateEntry.windowDowntimeMs += Math.max(0, downtimeMs - stateEntry.reportedOngoingMs);
+  stateEntry.reportedOngoingMs = 0;
+  return downtimeMs;
+}
+
+export function snapshotWindow(stateEntry, nowMs) {
+  const ongoing =
+    stateEntry.down && stateEntry.since != null
+      ? Math.max(0, nowMs - stateEntry.since)
+      : 0;
+  const downtimeMs = stateEntry.windowDowntimeMs + Math.max(0, ongoing - stateEntry.reportedOngoingMs);
+  const snapshot = {
+    totalChecks: stateEntry.totalChecks,
+    upChecks: stateEntry.upChecks,
+    isUp: !stateEntry.down,
+    downtimeMs,
+    lastError: stateEntry.lastError,
+  };
+  stateEntry.totalChecks = 0;
+  stateEntry.upChecks = 0;
+  stateEntry.windowDowntimeMs = 0;
+  stateEntry.reportedOngoingMs = ongoing;
+  stateEntry.lastError = null;
+  return snapshot;
+}
+
+export function deployInProgress(appDir, exists = existsSync) {
+  return exists(join(appDir, ".deploy-lock"));
+}
+
+const isMain =
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolvePath(process.argv[1])).href;
+
 // --- config ---
 
 const DISCORD_WEBHOOK = process.env.DISCORD_WEBHOOK;
-if (!DISCORD_WEBHOOK) throw new Error("DISCORD_WEBHOOK env var not set");
+if (isMain && !DISCORD_WEBHOOK) throw new Error("DISCORD_WEBHOOK env var not set");
 
 // this file lives in the repo, so its directory is the app directory
 const APP_DIR = process.env.APP_DIR || dirname(fileURLToPath(import.meta.url));
@@ -56,18 +92,20 @@ const CONFIG = {
 
 // --- logging ---
 
-let logStream;
-try {
-  logStream = createWriteStream(CONFIG.logFile, { flags: "a" });
-} catch {
-  logStream = null;
-}
-if (logStream) {
-  // open/write failures arrive as an async 'error' event; unhandled, it crashes
-  logStream.on("error", err => {
-    console.error("log stream error:", err.message);
+let logStream = null;
+if (isMain) {
+  try {
+    logStream = createWriteStream(CONFIG.logFile, { flags: "a" });
+  } catch {
     logStream = null;
-  });
+  }
+  if (logStream) {
+    // open/write failures arrive as an async 'error' event; unhandled, it crashes
+    logStream.on("error", err => {
+      console.error("log stream error:", err.message);
+      logStream = null;
+    });
+  }
 }
 
 function log(msg) {
@@ -224,28 +262,12 @@ async function sendReport() {
 
   // snapshot and reset before awaiting any webhook, so checks during a slow
   // Discord call land in the next window
+  const nowMs = Date.now();
   const reports = [];
   for (const url of CONFIG.domains) {
     const s = state.get(url);
     if (!s) continue;
-
-    const ongoing = s.down && s.since ? Date.now() - s.since : 0;
-    reports.push({
-      url,
-      totalChecks: s.totalChecks,
-      upChecks:    s.upChecks,
-      isUp:        !s.down,
-      // this window only: finished outages plus the unreported part of an
-      // ongoing one
-      downtimeMs:  s.windowDowntimeMs + Math.max(0, ongoing - s.reportedOngoingMs),
-      lastError:   s.lastError,
-    });
-
-    s.totalChecks       = 0;
-    s.upChecks          = 0;
-    s.windowDowntimeMs  = 0;
-    s.reportedOngoingMs = ongoing;
-    s.lastError         = null;
+    reports.push({ url, ...snapshotWindow(s, nowMs) });
   }
 
   for (const r of reports) {
@@ -299,6 +321,10 @@ async function sendReport() {
 let lastRecoveryAt = 0;
 
 async function recover(fallbackReachable) {
+  if (deployInProgress(CONFIG.appDir)) {
+    log("Recovery skipped — deploy lock is held.");
+    return;
+  }
   if (Date.now() - lastRecoveryAt < CONFIG.recoveryCooldownMs) {
     log(
       `Recovery skipped — last action was ${Math.round((Date.now() - lastRecoveryAt) / 1000)}s ago (cooldown ${CONFIG.recoveryCooldownMs / 1000}s).`,
@@ -406,9 +432,7 @@ async function tickinner() {
     s.totalChecks++;
     s.upChecks++;
     if (s.down) {
-      const downtimeMs = Date.now() - s.since;
-      s.windowDowntimeMs += downtimeMs;
-      s.reportedOngoingMs = 0;
+      const downtimeMs = finishDowntimeWindow(s, Date.now());
       log(`${url} is back UP. Downtime: ${formatDuration(downtimeMs)}`);
       await alertUp(url, downtimeMs);
       s.down  = false;
@@ -445,9 +469,6 @@ async function tickinner() {
 
 // --- start ---
 
-log(`Monitor starting. Watching ${CONFIG.domains.length} domain(s) every ${CONFIG.intervalMs / 1000}s:`);
-for (const d of CONFIG.domains) log(`  ${d}`);
-
 // the monitor must survive its own errors; it matters most when things break
 function guard(promise, label) {
   return Promise.resolve(promise).catch((err) => {
@@ -455,13 +476,18 @@ function guard(promise, label) {
   });
 }
 
-guard(tick(), "tick");
-setInterval(() => guard(tick(), "tick"), CONFIG.intervalMs);
-setInterval(() => guard(sendReport(), "report"), CONFIG.reportIntervalMs);
+if (isMain) {
+  log(`Monitor starting. Watching ${CONFIG.domains.length} domain(s) every ${CONFIG.intervalMs / 1000}s:`);
+  for (const d of CONFIG.domains) log(`  ${d}`);
 
-process.on("unhandledRejection", (reason) => {
-  log(`Unhandled rejection: ${(reason && reason.message) || reason}`);
-});
+  guard(tick(), "tick");
+  setInterval(() => guard(tick(), "tick"), CONFIG.intervalMs);
+  setInterval(() => guard(sendReport(), "report"), CONFIG.reportIntervalMs);
 
-process.on("SIGINT",  () => { log("Monitor stopped."); logStream?.end(); process.exit(0); });
-process.on("SIGTERM", () => { log("Monitor stopped."); logStream?.end(); process.exit(0); });
+  process.on("unhandledRejection", (reason) => {
+    log(`Unhandled rejection: ${(reason && reason.message) || reason}`);
+  });
+
+  process.on("SIGINT",  () => { log("Monitor stopped."); logStream?.end(); process.exit(0); });
+  process.on("SIGTERM", () => { log("Monitor stopped."); logStream?.end(); process.exit(0); });
+}

@@ -7,6 +7,7 @@ import { pipeline, Transform } from "node:stream";
 import { resolvePublicUrl, pinnedLookup } from "./lib/public-network.js";
 import { envNumber } from "./lib/env.js";
 import { createRelayLimiter } from "./lib/relay-limiter.js";
+import { rawClientIp } from "./lib/client-ip.js";
 
 const MAX_REDIRECTS = 5;
 const PROXY_ROUTE = "/movie-proxy";
@@ -1054,7 +1055,7 @@ export function registerMovieRelay(
     fastify.addHook("onRequest", async (req, reply) => {
       if (req.method === "OPTIONS" || ![PROXY_ROUTE, "/api.php", "/hls-resolve"].includes(req.routeOptions.url)) return;
       try {
-        relaySignals.set(req.raw, await enterRelay(req.raw, reply.raw, req.ip));
+        relaySignals.set(req.raw, await enterRelay(req.raw, reply.raw, rawClientIp(req.raw)));
       } catch (error) {
         if (reply.raw.destroyed) return reply.hijack();
         if (error.code !== "WORK_BUSY") throw error;
@@ -1970,7 +1971,7 @@ export function registerMovieRelay(
             episode: q.episode ? clean(q.episode, 5) : "",
             kind: clean(q.kind, 10),
             id: clean(q.id, 20),
-            ip: req.ip,
+            ip: rawClientIp(req.raw),
           });
         } catch (err) {
           console.error("[movie-ping] report hook failed:", err);

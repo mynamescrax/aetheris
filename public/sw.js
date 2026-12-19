@@ -512,7 +512,7 @@ var desktopuashim =
 function ensurecontrollerloaded() {
   if (scramjetloaded) return true;
   try {
-    importScripts("/controller/controller.sw.js");
+    importScripts("/v/r/sw.js");
     scramjetloaded = true;
   } catch (err) {
     console.error("[SW] Scramjet controller failed to load:", err);
@@ -644,7 +644,7 @@ var recoveryhtml =
   "  <h1>fixing stuff...</h1>" +
   "  <p>clearing your cache, won't take long.</p>" +
   "</div>" +
-  '<script src="/js/cache-reset.js?v=20261127.2"><\/script>' +
+  '<script src="/js/cache-reset.js?v=20261219.1"><\/script>' +
   "<script>" +
   'AetherisCache.reset().then(function(){ window.location.replace("/"); })' +
   '.catch(function(e){ document.querySelector("h1").textContent="Reset incomplete"; document.querySelector("p").textContent=e.message; });' +
@@ -771,7 +771,7 @@ var audiounlockshim =
 
 // Ad spoof shim, inlined once fetched (external tag until then). Inline avoids
 // scramjet logging "unexpected url" for every local <script src> it unrewrites.
-var ADSPOOF_SRC = "/js/ad-spoof.js?v=20261106.2";
+var ADSPOOF_SRC = "/js/ad-spoof.js?v=20261219.1";
 var adspoofshim = '<script src="' + ADSPOOF_SRC + '"><\/script>';
 var adspoofinline = null;
 (function warmadspoof() {
@@ -1591,8 +1591,7 @@ function shouldbypass(url) {
     url.indexOf(SITE_ORIGIN + "/assets/") !== -1 ||
     url.indexOf(SITE_ORIGIN + "/game-assets/") === 0 ||
     url.indexOf(SITE_ORIGIN + "/s/") === 0 ||
-    url.indexOf(SITE_ORIGIN + "/scramjet/") !== -1 ||
-    url.indexOf(SITE_ORIGIN + "/controller/") !== -1 ||
+    url.indexOf(SITE_ORIGIN + "/v/") === 0 ||
     url.indexOf(SITE_ORIGIN + "/api/") !== -1 ||
     url.indexOf(SITE_ORIGIN + "/js/") !== -1 ||
     url.indexOf(SITE_ORIGIN + "/css/") !== -1

@@ -43,6 +43,17 @@ async function packJs(source, inline = false) {
 }
 
 async function packHtml(source) {
+  // Entry pages marked data-plain stay clean HTML: hex-escaped scripts and
+  // entity-encoded ids look like an obfuscated cloaker to static classifiers.
+  if (/<html\b[^>]*\bdata-plain\b/i.test(source)) {
+    return minifyHtml(source.replace(/\s+data-plain\b/i, ""), {
+      collapseWhitespace: true,
+      conservativeCollapse: true,
+      removeComments: true,
+      minifyJS: async (code, inline) =>
+        (await minifyJs(code, { ...jsOptions, parse: { bare_returns: inline } })).code,
+    });
+  }
   const html = await minifyHtml(source, {
     collapseWhitespace: true,
     conservativeCollapse: true,

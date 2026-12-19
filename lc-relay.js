@@ -13,6 +13,7 @@
 //   8 PING       any   [op][echo u64]  -> reply 9 PONG [op][echo u64] to the sender
 
 import { WebSocket, WebSocketServer } from "ws";
+import { rawClientIp } from "./lib/client-ip.js";
 
 const MAX_PLAYERS = 4;
 const IDLE_TIMEOUT_MS = 40 * 1000;
@@ -47,23 +48,6 @@ const OpError = 6;
 const OpKick = 7;
 const OpPing = 8;
 const OpPong = 9;
-
-// Caddy terminates TLS and proxies from loopback, so socket.remoteAddress is
-// always 127.0.0.1 in production. The rightmost X-Forwarded-For entry is the
-// address Caddy appended (the real peer); earlier entries are client-supplied
-// and spoofable.
-function clientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  const value = Array.isArray(forwarded)
-    ? forwarded[forwarded.length - 1]
-    : forwarded;
-  if (typeof value === "string" && value) {
-    const parts = value.split(",");
-    const last = parts[parts.length - 1].trim();
-    if (last) return last;
-  }
-  return req.socket.remoteAddress || "unknown";
-}
 
 // Room codes and client versions are arbitrary client bytes; strip control
 // characters before they reach `pm2 logs` and cap the length so a crafted
@@ -403,7 +387,7 @@ function handleJoin(ws, frame) {
  * a generic TCP proxy.
  */
 function lcRelayUpgrade(req, socket, head) {
-  const ip = clientIp(req);
+  const ip = rawClientIp(req);
   const fromIp = connectionsPerIp.get(ip) || 0;
   if (connectionCount >= MAX_CONNECTIONS || fromIp >= MAX_CONNECTIONS_PER_IP) {
     socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
@@ -436,7 +420,7 @@ wss.on("connection", (ws, req) => {
   let lastSeen = Date.now();
   ws.room = null;
   ws.wireId = null;
-  ws.remoteAddress = clientIp(req);
+  ws.remoteAddress = rawClientIp(req);
   const takeMessage = tokenBucket(MSG_RATE, MSG_BURST);
   const takeBytes = tokenBucket(BYTE_RATE, BYTE_BURST);
 

@@ -15,8 +15,12 @@ http://127.0.0.1:9999 {
 	# Query matcher values are exact (no `*` wildcards), so list literal forms.
 	@ipv4 query domain=144.91.64.65
 	@ipv6 query domain=2a02:c207:2313:5236::1 domain=[2a02:c207:2313:5236::1]
+	# Refuse wildcard-IP DNS, VPN hostnames, and www.www.* spam so third parties
+	# cannot pollute this IP's CT logs or exhaust Let's Encrypt rate limits.
+	@junk expression {http.request.uri.query.domain}.matches('(?i)(?:^|\\.)(?:nip\\.io|sslip\\.io|xip\\.io|traefik\\.me|softether\\.net)$|^www\\.www\\.')
 	respond @ipv4 403
 	respond @ipv6 403
+	respond @junk 403
 	respond 200
 }
 
@@ -97,6 +101,11 @@ https:// {
 		X-Frame-Options "SAMEORIGIN"
 	}
 
+	# Only trust Cf-Connecting-Ip from a real Cloudflare edge; drop any
+	# client-supplied copy so backend services can rely on it safely.
+	import cf_edge_only
+	request_header @not_cf_edge -Cf-Connecting-Ip
+
 	# Wildcard CORS preflight, except for vhosts with their own OPTIONS
 	# handling and the authenticated /api/* routes.
 	@cors_preflight {
@@ -154,10 +163,8 @@ https:// {
 	@crax host crax.lol
 	handle @crax {
 		handle /api/* {
-			# server.js dedupes views by client IP, so the real address has to
-			# survive the Cloudflare hop. Only trust the header from a real edge.
-			import cf_edge_only
-			request_header @not_cf_edge -Cf-Connecting-Ip
+			# server.js dedupes views by client IP; Cf-Connecting-Ip was
+			# already stripped for non-Cloudflare peers at the site root.
 			reverse_proxy http://127.0.0.1:3001 {
 				header_up X-Real-IP {http.request.header.Cf-Connecting-Ip}
 			}
@@ -184,13 +191,7 @@ https:// {
 	# gpt.crax.lol: crax-gpt (OpenAI-compatible proxy + chat UI)
 	@craxgpt host gpt.crax.lol
 	handle @craxgpt {
-		# The app's getClientIp() trusts Cf-Connecting-Ip whenever the direct peer
-		# is loopback, which is exactly Caddy. Cloudflare strips any client-supplied
-		# copy, but a request sent straight to the origin can set it to anything and
-		# be believed -- enough to walk a blocklisted IP back in or rotate per-IP
-		# limits. Drop the header from anything that is not a Cloudflare edge.
-		import cf_edge_only
-		request_header @not_cf_edge -Cf-Connecting-Ip
+		# Cf-Connecting-Ip was already stripped for non-Cloudflare peers at the site root.
 		reverse_proxy http://127.0.0.1:3002
 	}
 

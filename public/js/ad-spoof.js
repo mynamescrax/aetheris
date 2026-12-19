@@ -35,7 +35,6 @@ window.bridge.device=window.bridge.device||{type:'desktop'}
 window.bridge.player=window.bridge.player||{isAuthorizationSupported:0,isAuthorized:0,id:null,name:null,photos:[]}
 window.bridge.game=window.bridge.game||{on:n,off:n,visibilityState:'visible'}
 window.bridge.storage=window.bridge.storage||{defaultType:'local_storage',isSupported:function(){return 1},isAvailable:function(){return 1},get:function(){return Promise.resolve(null)},set:function(){return Promise.resolve(null)},delete:function(){return Promise.resolve(null)}}
-window.PokiSDK=window.PokiSDK||{rewardedBreak:function(n){return new Promise(function(t){setTimeout(function(){try{if(n&&typeof n.onStart=='function')n.onStart()}catch(e){}setTimeout(function(){t({rewardGranted:1})},50)},50)})},commercialBreak:r,gameLoadingStart:n,gameLoadingFinished:n,gameplayStart:n,gameplayStop:n,displayAd:r,setDebug:n}
 function Q(n){if(!n||n.__spoofed)return;n.__spoofed=1;var t=Array.prototype.push;n.push=function(e){if(typeof e=='function')setTimeout(e,0);return t.call(this,e)};n.forEach(function(e){if(typeof e=='function')setTimeout(e,0)})}
 function P(n){if(!n||!n.cmd)return;Q(n.cmd.display=n.cmd.display||[]);Q(n.cmd.player=n.cmd.player||[])}
 var V=window.aiptag||null;Object.defineProperty(window,'aiptag',{get:function(){return V},set:function(n){V=n;P(n)},configurable:1});P(V)

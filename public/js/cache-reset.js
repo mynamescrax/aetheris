@@ -97,11 +97,10 @@
               registrations
                 .filter(function (reg) {
                   var worker = reg.active || reg.waiting || reg.installing;
+                  if (!worker) return false;
+                  var pathname = new URL(worker.scriptURL).pathname;
                   return (
-                    worker &&
-                    // endsWith, not ===: the site can be deployed under a
-                    // sub-path and the caches below are still ours.
-                    new URL(worker.scriptURL).pathname.endsWith("/sw.js")
+                    pathname.endsWith("/sw.js") || pathname.endsWith("/v/w.js")
                   );
                 })
                 .map(function (reg) {

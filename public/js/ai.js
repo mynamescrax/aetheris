@@ -13,15 +13,11 @@
 
   var convos = [];
   var attachments = [];
-  var imageAttachments = [];
   var chatModels = [];
-  var imageModels = [];
   var defaultModel = "";
-  var defaultImgModel = "";
   var modelsLoaded = false;
   var busying = false;
   var maxAttachments = 3;
-  var maxImageAttachments = 4;
   var maxFileBytes = 4 * 1024 * 1024;
   // Bumped on clear so a pending FileReader can't re-add old attachments.
   var attachmentEpoch = 0;
@@ -35,23 +31,10 @@
   var modelMenu = $("ai-model-menu");
   var modelSearch = $("ai-model-search");
   var modelList = $("ai-model-list");
-  var imgModelEl = $("ai-img-model");
-  var imgModelTrigger = $("ai-img-model-trigger");
-  var imgModelMenu = $("ai-img-model-menu");
-  var imgModelList = $("ai-img-model-list");
-  var imgForm = $("ai-img-form");
-  var imgPrompt = $("ai-img-prompt");
-  var imgSend = $("ai-img-send");
-  var imgGrid = $("ai-img-grid");
-  var imgEmpty = $("ai-img-empty");
   var attachButton = $("ai-attach");
   var fileInput = $("ai-file-input");
   var attachmentsEl = $("ai-attachments");
-  var imgAttachButton = $("ai-img-attach");
-  var imgFileInput = $("ai-img-file-input");
-  var imgAttachmentsEl = $("ai-img-attachments");
   var errEl = $("ai-err");
-  var errImgEl = $("ai-err-img");
 
   var providers = [
     {
@@ -180,32 +163,29 @@
     });
   }
 
-  function renderModelList(kind, query) {
-    var isChat = kind === "chat";
-    var models = isChat ? chatModels : imageModels;
-    var selected = isChat ? modelEl.value : imgModelEl.value;
-    var container = isChat ? modelList : imgModelList;
+  function renderModelList(query) {
+    var selected = modelEl.value;
     var search = String(query || "")
       .trim()
       .toLowerCase();
-    var filtered = models.filter(function (model) {
+    var filtered = chatModels.filter(function (model) {
       return (
         !search ||
         model.id.toLowerCase().indexOf(search) >= 0 ||
         model.provider.toLowerCase().indexOf(search) >= 0
       );
     });
-    container.innerHTML = "";
+    modelList.innerHTML = "";
 
     if (!filtered.length) {
       var empty = document.createElement("div");
       empty.className = "ai-model-empty";
-      empty.textContent = !models.length
+      empty.textContent = !chatModels.length
         ? modelsLoaded
           ? "No models available"
           : "Loading models…"
         : "No models match that";
-      container.appendChild(empty);
+      modelList.appendChild(empty);
       return;
     }
 
@@ -216,14 +196,13 @@
         var heading = document.createElement("div");
         heading.className = "ai-model-group-title";
         heading.textContent = currentProvider;
-        container.appendChild(heading);
+        modelList.appendChild(heading);
       }
       var option = document.createElement("button");
       option.type = "button";
       option.className =
         "ai-model-option" + (model.id === selected ? " selected" : "");
       option.setAttribute("data-model-value", model.id);
-      option.setAttribute("data-model-kind", kind);
       option.setAttribute("aria-pressed", String(model.id === selected));
       option.appendChild(makeProviderIcon(model));
       option.appendChild(makeModelCopy(model));
@@ -231,39 +210,30 @@
       check.className = "ai-model-check";
       check.textContent = model.id === selected ? "✓" : "";
       option.appendChild(check);
-      container.appendChild(option);
+      modelList.appendChild(option);
     });
   }
 
   function closeModelMenus() {
     modelMenu.hidden = true;
-    imgModelMenu.hidden = true;
     modelTrigger.setAttribute("aria-expanded", "false");
-    imgModelTrigger.setAttribute("aria-expanded", "false");
   }
 
-  function openModelMenu(kind) {
-    var isChat = kind === "chat";
-    var menu = isChat ? modelMenu : imgModelMenu;
-    var trigger = isChat ? modelTrigger : imgModelTrigger;
-    var wasOpen = !menu.hidden;
+  function openModelMenu() {
+    var wasOpen = !modelMenu.hidden;
     closeModelMenus();
     if (wasOpen) return;
-    renderModelList(kind, isChat ? modelSearch.value : "");
-    menu.hidden = false;
-    trigger.setAttribute("aria-expanded", "true");
-    if (isChat) modelSearch.focus();
+    renderModelList(modelSearch.value);
+    modelMenu.hidden = false;
+    modelTrigger.setAttribute("aria-expanded", "true");
+    modelSearch.focus();
   }
 
-  function selectModel(kind, id) {
-    var isChat = kind === "chat";
-    var models = isChat ? chatModels : imageModels;
-    var select = isChat ? modelEl : imgModelEl;
-    var trigger = isChat ? modelTrigger : imgModelTrigger;
-    var model = findModel(models, id);
+  function selectModel(id) {
+    var model = findModel(chatModels, id);
     if (!model) return;
-    select.value = model.id;
-    updateTrigger(trigger, model);
+    modelEl.value = model.id;
+    updateTrigger(modelTrigger, model);
     closeModelMenus();
   }
 
@@ -271,30 +241,17 @@
     // The server has already filtered the catalog to configured chat IDs.
     // Multimodal chat models can legitimately include "image" in their name.
     chatModels = normalizeModels(list);
-    imageModels = [];
     // A configured default only fills in when the provider list is missing one.
     if (!chatModels.length && defaultModel)
       chatModels = normalizeModels([{ id: defaultModel }]);
-    if (!imageModels.length && defaultImgModel)
-      imageModels = normalizeModels([{ id: defaultImgModel }]);
     modelsLoaded = true;
 
     var selectedChat = defaultModel
       ? findModel(chatModels, defaultModel)
       : chatModels[0];
-    var selectedImage = defaultImgModel
-      ? findModel(imageModels, defaultImgModel)
-      : imageModels[0];
     buildNativeSelect(modelEl, chatModels, selectedChat && selectedChat.id);
-    buildNativeSelect(
-      imgModelEl,
-      imageModels,
-      selectedImage && selectedImage.id,
-    );
     updateTrigger(modelTrigger, selectedChat);
-    updateTrigger(imgModelTrigger, selectedImage);
-    renderModelList("chat", "");
-    renderModelList("image", "");
+    renderModelList("");
   }
 
   function loadModels() {
@@ -311,11 +268,10 @@
         if (!data || !data.ok)
           throw new Error((data && data.error) || "Could not load AI models.");
         defaultModel = data.default_model || "";
-        defaultImgModel = data.default_image_model || "";
         applyModels(data.data || []);
       })
       .catch(function (error) {
-        setErr(error.message, "chat");
+        setErr(error.message);
       });
   }
 
@@ -363,18 +319,14 @@
     msgsEl.scrollTop = msgsEl.scrollHeight;
   }
 
-  function setErr(msg, target) {
-    if (!target || target === "chat") errEl.textContent = msg || "";
-    if (!target || target === "image") errImgEl.textContent = msg || "";
+  function setErr(msg) {
+    errEl.textContent = msg || "";
   }
 
   function syncActionButtons() {
     var chatReady = Boolean(chatInp.value.trim() || attachments.length);
-    var imageReady = Boolean(imgPrompt.value.trim());
     chatSend.disabled = busying || !chatReady;
-    imgSend.disabled = busying || !imageReady;
     chatSend.classList.toggle("is-ready", chatReady && !busying);
-    imgSend.classList.toggle("is-ready", imageReady && !busying);
   }
 
   function setBusy(busy) {
@@ -383,10 +335,6 @@
     modelEl.disabled = busy;
     modelTrigger.disabled = busy;
     attachButton.disabled = busy;
-    imgAttachButton.disabled = busy;
-    imgModelEl.disabled = busy;
-    imgModelTrigger.disabled = busy;
-    imgPrompt.disabled = busy;
     $("ai-clear").disabled = busy;
     $("ai-clear-mobile").disabled = busy;
     syncActionButtons();
@@ -420,42 +368,6 @@
       item.appendChild(copy);
       item.appendChild(remove);
       attachmentsEl.appendChild(item);
-    });
-    syncActionButtons();
-  }
-
-  function renderImageAttachments() {
-    imgAttachmentsEl.innerHTML = "";
-    imgAttachmentsEl.classList.toggle("has-items", imageAttachments.length > 0);
-    imageAttachments.forEach(function (attachment, index) {
-      var item = document.createElement("div");
-      item.className = "ai-attachment";
-      var img = document.createElement("img");
-      img.src = attachment.dataUrl;
-      img.alt = "Reference " + (index + 1);
-      var copy = document.createElement("span");
-      copy.className = "ai-attachment-copy";
-      var name = document.createElement("strong");
-      name.textContent = attachment.name;
-      var size = document.createElement("small");
-      size.textContent =
-        "Reference " +
-        (index + 1) +
-        " · " +
-        (attachment.size / 1024 / 1024).toFixed(1) +
-        " MB";
-      copy.appendChild(name);
-      copy.appendChild(size);
-      var remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "ai-attachment-remove";
-      remove.setAttribute("data-remove-image-attachment", String(index));
-      remove.setAttribute("aria-label", "Remove " + attachment.name);
-      remove.textContent = "×";
-      item.appendChild(img);
-      item.appendChild(copy);
-      item.appendChild(remove);
-      imgAttachmentsEl.appendChild(item);
     });
     syncActionButtons();
   }
@@ -509,52 +421,6 @@
       setErr(error.message || "Could not attach that image.", "chat");
     } finally {
       fileInput.value = "";
-    }
-  }
-
-  async function addImageReferenceFiles(files) {
-    var incoming = Array.prototype.slice.call(files || []);
-    var room = maxImageAttachments - imageAttachments.length;
-    if (!room) {
-      setErr("You can add up to four reference images.", "image");
-      return;
-    }
-    if (incoming.length > room) {
-      setErr(
-        "Only the first " +
-          room +
-          " image" +
-          (room === 1 ? "" : "s") +
-          " were added.",
-        "image",
-      );
-    }
-    incoming = incoming.slice(0, room);
-    for (var i = 0; i < incoming.length; i++) {
-      if (!/^image\/(png|jpeg|webp|gif)$/.test(incoming[i].type)) {
-        setErr("Use a PNG, JPG, WebP or GIF reference image.", "image");
-        imgFileInput.value = "";
-        return;
-      }
-      if (incoming[i].size > maxFileBytes) {
-        setErr(incoming[i].name + " is larger than 4 MB.", "image");
-        imgFileInput.value = "";
-        return;
-      }
-    }
-    try {
-      var epoch = attachmentEpoch;
-      var loaded = await Promise.all(incoming.map(readFile));
-      if (busying || epoch !== attachmentEpoch) return;
-      imageAttachments = imageAttachments
-        .concat(loaded)
-        .slice(0, maxImageAttachments);
-      setErr("", "image");
-      renderImageAttachments();
-    } catch (error) {
-      setErr(error.message || "Could not add that reference image.", "image");
-    } finally {
-      imgFileInput.value = "";
     }
   }
 
@@ -774,117 +640,18 @@
     syncActionButtons();
   }
 
-  async function genImages() {
-    var prompt = imgPrompt.value.trim();
-    if (!prompt || busying) return;
-    var selectedImageModel = imgModelEl.value || defaultImgModel;
-    setErr("", "image");
-    setBusy(true);
-    app.classList.add("loading-img");
-    imgEmpty.style.display = "none";
-    var controller = new AbortController();
-    var timeout = setTimeout(function () {
-      controller.abort();
-    }, 190000);
-    try {
-      var response = await fetch("/api/ai/images", {
-        method: "POST",
-        headers: apiHeaders(),
-        body: JSON.stringify({
-          prompt: prompt,
-          // Omitted when unknown so the server picks the provider's default.
-          model: selectedImageModel || undefined,
-          images: imageAttachments.map(function (attachment) {
-            return attachment.dataUrl;
-          }),
-        }),
-        signal: controller.signal,
-      });
-      var data = await response.json().catch(function () {
-        return {};
-      });
-      if (!response.ok)
-        throw new Error(
-          data.error || "Image request failed (" + response.status + ").",
-        );
-      var images = (Array.isArray(data.data) ? data.data : []).filter(
-        function (image) {
-          return image && (image.b64_json || Aetheris.httpUrl(image.url));
-        },
-      );
-      if (!images.length) throw new Error("No images returned.");
-      imgGrid.innerHTML = "";
-      images.forEach(function (image) {
-        var card = document.createElement("div");
-        card.className = "ai-img-card";
-        var element = document.createElement("img");
-        var mime = /^image\/(png|jpeg|webp|gif)$/.test(
-          String(image.mime_type || ""),
-        )
-          ? image.mime_type
-          : "image/png";
-        element.src = Aetheris.imageUrl(
-          image.b64_json
-            ? "data:" + mime + ";base64," + image.b64_json
-            : image.url,
-        );
-        element.alt = prompt;
-        element.referrerPolicy = "no-referrer";
-        var caption = document.createElement("div");
-        caption.className = "cap";
-        caption.textContent = prompt;
-        card.appendChild(element);
-        card.appendChild(caption);
-        imgGrid.appendChild(card);
-      });
-    } catch (error) {
-      setErr(
-        error && error.message ? error.message : "Image generation failed.",
-        "image",
-      );
-    } finally {
-      clearTimeout(timeout);
-      setBusy(false);
-      app.classList.remove("loading-img");
-      imgEmpty.style.display = imgGrid.children.length ? "none" : "";
-    }
-  }
-
-  function setMode(mode) {
-    closeModelMenus();
-    app.classList.toggle("mode-chat", mode === "chat");
-    app.classList.toggle("mode-img", mode === "img");
-    $("ai-section-title").textContent = mode === "chat" ? "chat" : "images";
-    var tabs = document.querySelectorAll(".ai-tab");
-    for (var i = 0; i < tabs.length; i++) {
-      tabs[i].classList.toggle(
-        "active",
-        tabs[i].getAttribute("data-mode") === mode,
-      );
-    }
-  }
-
   function resizeInput(element) {
     element.style.height = "auto";
     element.style.height = Math.min(element.scrollHeight, 140) + "px";
   }
 
-  modelTrigger.addEventListener("click", function () {
-    openModelMenu("chat");
-  });
-  imgModelTrigger.addEventListener("click", function () {
-    openModelMenu("image");
-  });
+  modelTrigger.addEventListener("click", openModelMenu);
   modelSearch.addEventListener("input", function () {
-    renderModelList("chat", modelSearch.value);
+    renderModelList(modelSearch.value);
   });
   modelList.addEventListener("click", function (event) {
     var option = event.target.closest("[data-model-value]");
-    if (option) selectModel("chat", option.getAttribute("data-model-value"));
-  });
-  imgModelList.addEventListener("click", function (event) {
-    var option = event.target.closest("[data-model-value]");
-    if (option) selectModel("image", option.getAttribute("data-model-value"));
+    if (option) selectModel(option.getAttribute("data-model-value"));
   });
   document.addEventListener("click", function (event) {
     if (!event.target.closest(".ai-model-picker")) closeModelMenus();
@@ -909,22 +676,6 @@
     );
     renderAttachments();
   });
-  imgAttachButton.addEventListener("click", function () {
-    imgFileInput.click();
-  });
-  imgFileInput.addEventListener("change", function () {
-    addImageReferenceFiles(imgFileInput.files);
-  });
-  imgAttachmentsEl.addEventListener("click", function (event) {
-    if (busying) return;
-    var remove = event.target.closest("[data-remove-image-attachment]");
-    if (!remove) return;
-    imageAttachments.splice(
-      Number(remove.getAttribute("data-remove-image-attachment")),
-      1,
-    );
-    renderImageAttachments();
-  });
 
   chatSend.addEventListener("click", sendChat);
   chatInp.addEventListener("input", function () {
@@ -948,49 +699,16 @@
     chatInp.focus();
   });
 
-  document
-    .querySelector(".ai-image-starters")
-    .addEventListener("click", function (event) {
-      var starter = event.target.closest("[data-image-prompt]");
-      if (!starter) return;
-      imgPrompt.value = starter.getAttribute("data-image-prompt");
-      resizeInput(imgPrompt);
-      syncActionButtons();
-      imgPrompt.focus();
-    });
-  imgForm.addEventListener("submit", function (event) {
-    event.preventDefault();
-    genImages();
-  });
-  imgPrompt.addEventListener("input", function () {
-    resizeInput(imgPrompt);
-    syncActionButtons();
-  });
-  imgPrompt.addEventListener("keydown", function (event) {
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      genImages();
-    }
-  });
   document.addEventListener("keydown", function (event) {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
       event.preventDefault();
       clearChat();
-      setMode("chat");
       chatInp.focus();
     }
   });
 
-  var tabs = document.querySelectorAll(".ai-tab");
-  for (var i = 0; i < tabs.length; i++) {
-    tabs[i].addEventListener("click", function () {
-      setMode(this.getAttribute("data-mode"));
-    });
-  }
-
+  app.classList.add("mode-chat");
   clearChat();
-  renderImageAttachments();
   syncActionButtons();
   loadModels();
-  setMode("chat");
 })();

@@ -24,6 +24,7 @@
 // whose network vanished instead of leaving a dead server in everyone's list.
 
 import { WebSocket, WebSocketServer } from "ws";
+import { rawClientIp } from "./lib/client-ip.js";
 
 const OpHello = 0x48; // H
 const OpPacket = 0x50; // P
@@ -32,22 +33,6 @@ const OpAdvertise = 0x53; // S
 const OpWithdraw = 0x44; // D
 const OpSearch = 0x51; // Q
 const OpSearchReply = 0x52; // R
-
-// Caddy terminates TLS and proxies from loopback, so socket.remoteAddress is always 127.0.0.1 in
-// production. The rightmost X-Forwarded-For entry is the address Caddy appended (the real peer);
-// earlier entries are client-supplied and spoofable.
-function clientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  const value = Array.isArray(forwarded)
-    ? forwarded[forwarded.length - 1]
-    : forwarded;
-  if (typeof value === "string" && value) {
-    const parts = value.split(",");
-    const last = parts[parts.length - 1].trim();
-    if (last) return last;
-  }
-  return req.socket.remoteAddress || "unknown";
-}
 
 // Ids reach `pm2 logs`; strip control characters and cap the length so a crafted frame cannot forge
 // log lines or write megabytes per connection.
@@ -435,7 +420,7 @@ export function createEosRelay(options = {}) {
   }
 
   function upgrade(req, socket, head) {
-    const ip = clientIp(req);
+    const ip = rawClientIp(req);
     const fromIp = connectionsPerIp.get(ip) || 0;
     if (sockets.size >= cfg.maxConnections || fromIp >= cfg.maxConnectionsPerIp) {
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");

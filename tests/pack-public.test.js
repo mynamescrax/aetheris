@@ -30,3 +30,23 @@ test("release packing obscures markup and strings while preserving script behavi
   assert.match(packedScript, /^"use strict"/);
   assert.equal(runInNewContext(packedScript + ";openChat()"), "/api/accounts/login");
 });
+
+test("release packing leaves data-plain entry pages unobfuscated", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "aetheris-pack-plain-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "js"));
+  const page = join(dir, "index.html");
+  writeFileSync(
+    page,
+    '<!doctype html><html lang="en" data-plain><body><button id="enter">Browse</button><script>console.log("fieldmark")</script></body></html>',
+  );
+  execFileSync(process.execPath, [
+    fileURLToPath(new URL("../scripts/pack-public.js", import.meta.url)),
+    dir,
+  ]);
+  const packed = readFileSync(page, "utf8");
+  assert.doesNotMatch(packed, /data-plain/);
+  assert.match(packed, /id="enter"/);
+  assert.match(packed, /"fieldmark"/);
+  assert.doesNotMatch(packed, /&#x|\\x66/);
+});

@@ -76,7 +76,7 @@ test("a dedicated TikTok origin serves no site pages/APIs and redirects legacy r
   assert.match(await config.text(), /TIKTOK_RELAY_ORIGIN = "http:\/\/t\.example\.test"/);
   const normal = await fetchHost(base + "/foryou", { headers: { ...main, cookie: "aetheris_tt=1" } });
   assert.equal(await normal.text(), "primary site");
-  for (const [host, url] of [["t.example.test", "/wisp/"], ["site.example.test", "/tiktok/tt-ws?url=x"]]) {
+  for (const [host, url] of [["t.example.test", "/rt/"], ["site.example.test", "/tiktok/tt-ws?url=x"]]) {
     let answer = "";
     assert.equal(gateway.upgrade({ url, headers: { host } }, { end: value => { answer = value; } }, Buffer.alloc(0)), true);
     assert.match(answer, /404/);

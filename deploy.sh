@@ -151,4 +151,22 @@ activated=false
 # The source checkout is no longer the live code directory. Advance it only
 # after success so the next invocation uses the latest deployment tooling.
 if ! git merge --ff-only "$revision"; then echo "!! Release is healthy, but source checkout could not fast-forward." >&2; fi
+
+# Keep disk usage bounded: retain the newest releases and rollback snapshots
+# (always preserving the active release and the immediate rollback target).
+KEEP_RELEASES="${KEEP_RELEASES:-5}"
+if [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] && (( KEEP_RELEASES >= 1 )); then
+    mapfile -t old_releases < <(ls -1dt "$RELEASE_ROOT"/*/ 2>/dev/null || true)
+    for ((i = KEEP_RELEASES; i < ${#old_releases[@]}; i++)); do
+        cand="${old_releases[$i]%/}"
+        [[ "$cand" == "$release" || "$cand" == "$prior_link" ]] && continue
+        rm -rf -- "$cand" || true
+    done
+    mapfile -t old_states < <(ls -1dt "$APP_DIR"/.deploy-state.* 2>/dev/null || true)
+    for ((i = KEEP_RELEASES; i < ${#old_states[@]}; i++)); do
+        cand="${old_states[$i]%/}"
+        [[ "$cand" == "$state" ]] && continue
+        rm -rf -- "$cand" || true
+    done
+fi
 echo "Done: $revision. Previous-release recovery files: $state"
