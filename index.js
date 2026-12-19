@@ -2671,7 +2671,7 @@ fastify.addHook("onSend", async (req, reply, payload) => {
     // movie scripts uncached so old copies cannot pin clients to an old route.
     reply.header("Cache-Control", "no-store");
   } else if (
-    reply.getHeader("Cache-Control") !== "no-store" &&
+    !String(reply.getHeader("Cache-Control") || "").includes("no-store") &&
     String(reply.getHeader("content-type") || "").includes("text/html")
   ) {
     reply.header("Cache-Control", "no-cache");
