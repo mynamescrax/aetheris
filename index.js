@@ -2316,10 +2316,12 @@ function sendUpstreamError(reply, res, data, label, service = "AI service") {
       error: `${service} misconfigured on this server. Please try again later.`,
     });
   }
+  if (res.status === 429 || res.status === 503) {
+    const retry = res.headers?.get?.("retry-after");
+    const httpDate = retry?.endsWith(" GMT") && new Date(retry).toUTCString() === retry;
+    if (httpDate || /^\d+$/.test(retry)) reply.header("Retry-After", retry);
+  }
   if (res.status === 429) {
-    const retry =
-      res.headers && res.headers.get ? res.headers.get("retry-after") : null;
-    if (retry && /^\d+$/.test(retry)) reply.header("Retry-After", retry);
     return reply.code(429).send({
       ok: false,
       error: `${service} is busy right now. Please try again in a moment.`,

@@ -267,7 +267,7 @@ function isDisabledMediaHost(raw) {
 }
 
 function looksLikePlaylistPath(pathname) {
-  return /[./_-]m3u8?(?:\.php)?\/?$/i.test(pathname);
+  return /[./_-]m3u8?(?:\.(?:php|txt))?\/?$/i.test(pathname);
 }
 
 // MPEG-TS packets begin with 0x47; some hosts wrap them in a 64-byte fake PNG.
@@ -1536,8 +1536,15 @@ export function registerMovieRelay(
           }
           const head = firstChunk?.subarray(0, 512);
           if (head?.includes(0) || isTransportStreamHead(head)) isM3u8 = false;
-          else if (head && /^\s*#(?:EXTM3U|EXT-X-)/.test(head.toString("utf8")))
-            isM3u8 = true;
+          else if (head) {
+            const prefix = head.toString("utf8").trimStart();
+            // A WebKit probe can stop at "#E" before the playlist signature is complete.
+            const shortProbe = probe && prefix.length >= 2 && "#EXTM3U".startsWith(prefix) &&
+              /^bytes 0-/i.test(upstreamRes.headers["content-range"]) &&
+              (!type || /^(?:text\/plain|application\/octet-stream)\b/i.test(type)) &&
+              !MEDIA_EXT_RE.test(currentUrl.pathname);
+            if (shortProbe || /^#(?:EXTM3U|EXT-X-)/.test(prefix)) isM3u8 = true;
+          }
         }
         if (probe && isM3u8) {
           rangeRetried = true;

@@ -11,7 +11,7 @@
 - **apps**: a handful of web apps
 - **proxy**: Scramjet with libcurl/epoxy transports
 - **movies & tv**: TMDB search plus a few embed sources
-- **tiktok**: a gateway with the real web app, feed and playback, with optional dedicated-origin isolation
+- **tiktok**: the web app, feed and playback through a gateway on the current site or mirror
 - **chat**: DMs and group chats with accounts and brief message notifications
 - **ai**: chat through an OpenAI-compatible API; set `AI_CHAT_MODELS` to your provider's allowed chat model IDs. Image generation is unavailable.
 - **cheats**: bookmarklets
@@ -77,6 +77,9 @@ Requests with query strings use private or non-storable responses on that origin
 Visitor IPs are accepted behind a verified Bunny edge.
 The app refreshes Bunny's published IP lists on demand every 12 hours. Until the
 first successful refresh, or after 24 hours without one, limits use the edge IP.
+
+TikTok runs under `/tiktok` and shares the site's browser storage. The gateway
+no longer reads `TIKTOK_RELAY_HOST` or `TIKTOK_EMBEDDERS` from older installations.
 
 Failures after activation restore the previous PM2 configuration, active-release
 pointer and Caddyfile. Pending storage journals are recovered while the app is

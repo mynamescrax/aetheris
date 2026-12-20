@@ -14,6 +14,8 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     ["/legacy", "audio/x-mpegURL; charset=UTF-8"],
     ["/binary.m3u8", "application/octet-stream"],
     ["/m3u8.php", "text/plain"],
+    ["/master.m3u8/session", "text/plain"],
+    ["/master.m3u8.txt", "text/plain"],
     ["/binary", "application/octet-stream"],
     ["/plain", "text/plain"],
   ]);
@@ -47,13 +49,14 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
       res.end(JSON.stringify({ status: "pending" }));
     } else if (playlists.has(req.url)) {
       const ranged = !!req.headers.range;
+      const end = req.headers.range === "bytes=0-1" ? 1 : 10;
       res.writeHead(ranged ? 206 : 200, {
         "content-type": playlists.get(req.url),
         "accept-ranges": "bytes",
-        ...(ranged ? { "content-range": `bytes 0-10/${playlist.length}` } : {}),
+        ...(ranged ? { "content-range": `bytes 0-${end}/${playlist.length}` } : {}),
         ...(req.url === "/binary" ? { "content-encoding": "gzip" } : {}),
       });
-      const body = ranged ? playlist.slice(0, 11) : playlist;
+      const body = ranged ? playlist.slice(0, end + 1) : playlist;
       if (req.url === "/binary") return res.end(zlib.gzipSync(body));
       res.write(body.slice(0, 2));
       setImmediate(() => res.end(body.slice(2)));
@@ -73,12 +76,13 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     } else if (req.url === "/subtitle.vtt") {
       res.writeHead(200, { "content-type": "text/vtt" });
       res.end("WEBVTT\n\n00:00.000 --> 00:01.500\nHello\n");
-    } else if (req.url === "/m3u8/file.mp4") {
+    } else if (req.url === "/m3u8/file.mp4" || req.url === "/master.m3u8/seg001") {
+      const initial = req.headers.range === "bytes=0-1";
       res.writeHead(req.headers.range ? 206 : 200, {
         "content-type": "video/mp4",
-        "content-range": "bytes 1-4/10",
+        "content-range": initial ? "bytes 0-1/10" : "bytes 1-4/10",
       });
-      res.end(Buffer.from([1, 2, 3, 4]));
+      res.end(initial ? "#E" : Buffer.from([1, 2, 3, 4]));
     } else if (req.url === "/ranged.m3u8" || req.url === "/ranged-ext") {
       res.writeHead(req.headers.range ? 206 : 200, {
         "content-type": "application/vnd.apple.mpegurl",
@@ -226,6 +230,19 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     assert.deepEqual(seen.map(r => r.headers.range), [undefined, undefined]);
   });
 
+  await t.test("two-byte WebKit probes recover playlists with path suffixes or ambiguous types", async () => {
+    for (const tail of ["/master.m3u8/session", "/master.m3u8.txt", "/plain", "/binary"]) {
+      seen.length = 0;
+      const res = await app.inject({ url: path(tail), headers: { range: "bytes=0-1" } });
+      assert.equal(res.statusCode, 200, tail);
+      assert.equal(res.headers["content-type"], "application/vnd.apple.mpegurl");
+      assert.equal(res.headers["content-range"], undefined);
+      assert.match(res.body, /\/movie-proxy\?url=.*seg1\.ts/);
+      assert.deepEqual(seen.map(r => r.headers.range),
+        tail.endsWith(".txt") ? [undefined] : ["bytes=0-1", undefined], tail);
+    }
+  });
+
   await t.test("HLS types and decoded signatures take precedence over media hints and cache", async () => {
     for (const tail of playlists.keys()) {
       const url = path(tail).replace("/movie-proxy?", "/movie-proxy/v2?");
@@ -239,7 +256,7 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
         assert.match(res.headers["cache-control"], /no-store/);
         const segment = new URL(res.body.trim().split("\n").at(-1), "https://relay.test");
         assert.equal(segment.pathname, "/movie-proxy/v2", tail);
-        assert.equal(segment.searchParams.get("url"), `http://relay-fixture.test:${port}/seg1.ts`);
+        assert.equal(segment.searchParams.get("url"), new URL("seg1.ts", `http://relay-fixture.test:${port}${tail}`).href);
       }
     }
   });
@@ -284,6 +301,9 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     const media = await app.inject({ url, headers: { range: "bytes=1-4" } });
     assert.equal(media.statusCode, 206);
     assert.equal(media.headers["content-range"], "bytes 1-4/10");
+    const segment = await app.inject({ url: path("/master.m3u8/seg001"), headers: { range: "bytes=0-1" } });
+    assert.equal(segment.statusCode, 206);
+    assert.equal(segment.body, "#E");
     for (let i = 0; i < 2; i++) {
       const partial = await app.inject(url);
       assert.equal(partial.statusCode, 200);

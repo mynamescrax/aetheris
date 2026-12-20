@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import vm from "node:vm";
 import http from "node:http";
 import { readFileSync, mkdtempSync, rmSync, readdirSync, readlinkSync } from "node:fs";
@@ -879,7 +880,7 @@ test("disc-sized archives pass HEAD probes while oversized files remain rejected
   } finally { await app.close(); }
 });
 
-test("HEAD probes report sizes without downloading the body", async () => {
+test("HEAD probes keep response cache hooks and report sizes without downloading the body", async () => {
   const calls = [];
   const app = fixture({ fetchimpl: async (url, options) => {
     calls.push({ url, method: options.method || "GET" });
@@ -888,17 +889,22 @@ test("HEAD probes report sizes without downloading the body", async () => {
     }
     return new Response(binary);
   }});
+  // The site's pull-zone cache policy runs in a global onSend hook.
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("CDN-Cache-Control", "no-store");
+  });
+  const url = "/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1?v=2";
   try {
-    const head = await app.inject({
-      method: "HEAD",
-      url: "/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1",
-    });
+    const head = await app.inject({ method: "HEAD", url });
     assert.equal(head.statusCode, 200);
     assert.equal(head.headers["content-length"], "20893373");
+    assert.equal(head.headers["cdn-cache-control"], "no-store");
+    assert.equal(head.rawPayload.length, 0);
     assert.equal(calls.length, 1);
     assert.equal(calls[0].method, "HEAD", "the body is never fetched for a size probe");
     // cached for the next probe, so a split loader asks upstream only once
-    await app.inject({ method: "HEAD", url: "/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1" });
+    const cached = await app.inject({ method: "HEAD", url });
+    assert.equal(cached.headers["cdn-cache-control"], "no-store");
     assert.equal(calls.length, 1);
   } finally { await app.close(); }
 });
@@ -1136,6 +1142,39 @@ test("a cold partial response cannot satisfy a simultaneous full GET or escape t
     assert.equal((await slice("big.bin")).statusCode, 502);
     assert.equal((await app.inject(root + "unsolicited.bin")).statusCode, 502);
   } finally { await app.close(); }
+});
+
+test("a range never inherits a full stream when its first reader disconnects", { timeout: 5000 }, async () => {
+  const bytes = Buffer.alloc(5 * 1024 * 1024, 65);
+  bytes.write("XYZ", 4096);
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const app = fixture({ fetchimpl: async (_url, { signal }) => {
+    await hold;
+    signal.throwIfAborted();
+    // The mirror ignores Range, so the relay must extract the requested bytes.
+    return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
+  } });
+  const base = await app.listen({ host: "127.0.0.1", port: 0 });
+  const url = "/game-assets/m/ghraw/u/r/main/shared.bin";
+  try {
+    const first = http.get(base + url).on("error", () => {});
+    const [, response] = await once(app.server, "request");
+    const part = fetch(base + url, { headers: { range: "bytes=4096-4098" } });
+    await once(app.server, "request");
+    const closed = once(response, "close");
+    first.destroy();
+    await closed;
+    release();
+    const result = await part;
+    assert.equal(result.status, 206);
+    assert.equal(result.headers.get("content-range"), `bytes 4096-4098/${bytes.length}`);
+    assert.equal(await result.text(), "XYZ");
+    assert.ok((await app.inject(url)).rawPayload.equals(bytes));
+  } finally {
+    release();
+    await app.close();
+  }
 });
 
 test("large assets stream instead of being buffered whole", async () => {

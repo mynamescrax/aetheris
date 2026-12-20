@@ -21,7 +21,7 @@ import vm from "node:vm";
 const root = fileURLToPath(new URL("../", import.meta.url));
 let child, base, runtime, provider, alice, bob, legacyToken;
 let metadataRequests = 0;
-let modelFailure = false;
+let modelFailure;
 const heldChats = [];
 const device = () => randomBytes(32).toString("hex");
 const headers = (token) => ({
@@ -56,7 +56,7 @@ before(async () => {
       })), 25);
     }
     if (req.url === "/v1/models") {
-      if (modelFailure) return res.writeHead(200, { "content-type": "text/html" }).end("maintenance");
+      if (modelFailure) return modelFailure(res);
       res.setHeader("content-type", "application/json");
       return res.end(
         JSON.stringify({ data: [{ id: "fixture-custom" }, { id: "gpt-6-luna" }, { id: "ask-gpt-6-luna" }, { id: "test-image" }] }),
@@ -661,6 +661,23 @@ test("movie metadata is coalesced, compressed and revalidated through the real A
   assert.equal(metadataRequests, 1);
 });
 
+test("AI model lookup rejects invalid lists and preserves provider retry times", async () => {
+  const models = () => api("/api/ai/models", { headers: headers(alice.data.token) });
+  const date = new Date(Date.now() + 60_000).toUTCString();
+  try {
+    modelFailure = res => res.writeHead(200, { "content-type": "text/html" }).end("maintenance");
+    assert.equal((await models()).status, 502);
+    for (const [status, retry, expected] of [[429, date, date], [503, "8", "8"], [429, "later", null]]) {
+      modelFailure = res => res.writeHead(status, { "Retry-After": retry }).end();
+      const result = await models();
+      assert.equal(result.status, status === 503 ? 502 : 429);
+      assert.equal(result.headers.get("retry-after"), expected);
+    }
+  } finally {
+    modelFailure = null;
+  }
+});
+
 test("AI login option, model defaults, and streaming work with a local provider fixture", async () => {
   let res = await api("/api/ai/chat", {
     method: "POST",
@@ -668,12 +685,6 @@ test("AI login option, model defaults, and streaming work with a local provider 
     body: JSON.stringify({ messages: [{ role: "user", content: "test" }] }),
   });
   assert.equal(res.status, 401);
-  modelFailure = true;
-  try {
-    assert.equal((await api("/api/ai/models", { headers: headers(alice.data.token) })).status, 502);
-  } finally {
-    modelFailure = false;
-  }
   res = await api("/api/ai/models", { headers: headers(alice.data.token) });
   assert.equal(res.data.default_model, "fixture-custom");
   assert.deepEqual(res.data.data.map(({ id }) => id), ["fixture-custom", "gpt-6-luna"]);
