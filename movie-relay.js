@@ -6,6 +6,7 @@ import { resolvePublicUrl, pinnedLookup } from "./lib/public-network.js";
 import { envNumber } from "./lib/env.js";
 import { createRelayLimiter } from "./lib/relay-limiter.js";
 import { rawClientIp } from "./lib/client-ip.js";
+import { bunnyDelivery, publicHost } from "./lib/site-hosts.js";
 
 const MAX_REDIRECTS = 5;
 const PROXY_ROUTE = "/movie-proxy";
@@ -34,7 +35,8 @@ const RELAY_CSP =
   "base-uri https:";
 
 // Routes that fetch and serve third-party content.
-const RELAY_ROUTES = [PROXY_ROUTE, "/api.php", "/hls-resolve"];
+const PROXY_ROUTES = [PROXY_ROUTE, PROXY_ROUTE_V2];
+const RELAY_ROUTES = [...PROXY_ROUTES, "/api.php", "/hls-resolve"];
 // Everything a dedicated relay host serves. Anything else there is a 404, so
 // the relay origin holds no accounts, tokens or first-party pages.
 const RELAY_HOST_PATHS = [
@@ -50,29 +52,8 @@ function matchesRoute(path, routes) {
   return routes.some((r) => path === r || path.startsWith(r + "/"));
 }
 
-const SAFE_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i;
-
-function isBunnyDelivery(req) {
-  return (
-    req.headers.host === "144.91.64.65" &&
-    req.headers["x-aetheris-delivery"] === "bunny"
-  );
-}
-
-// Bunny's pull-zone origin receives Host: 144.91.64.65 and carries the
-// visitor-facing hostname in CDN-Host (Caddy trusts its own X-Aetheris-Delivery
-// marker). Rewritten HTML must never point players at the bare origin IP.
-function requestHost(req) {
-  if (isBunnyDelivery(req)) {
-    const cdnHost = String(req.headers["cdn-host"] || "").trim();
-    if (SAFE_HOST.test(cdnHost)) return cdnHost;
-    return "aetheris.win";
-  }
-  return String(req.headers.host || req.hostname || "");
-}
-
 function requestHostname(req) {
-  return requestHost(req)
+  return publicHost(req)
     .toLowerCase()
     .replace(/:\d+$/, "");
 }
@@ -84,13 +65,23 @@ function requestOrigin(req) {
     ? forwardedProto[0]
     : forwardedProto?.split(",")[0];
   const proto = requestedProto === "https" ? "https" : req.protocol;
-  return new URL(`${proto}://${requestHost(req)}`).origin;
+  return new URL(`${proto}://${publicHost(req)}`).origin;
 }
 
 function proxyRouteFor(req) {
-  return req.routeOptions?.url === PROXY_ROUTE_V2 || isBunnyDelivery(req)
+  return req.routeOptions?.url === PROXY_ROUTE_V2 || bunnyDelivery(req)
     ? PROXY_ROUTE_V2
     : PROXY_ROUTE;
+}
+
+// Only the movies UI tags its outer watch-page navigation. Never treat an
+// asset failure or a subtitle request as a failed playback attempt.
+function watchAttempt(req) {
+  const aid = req.query.attempt;
+  const dest = req.headers["sec-fetch-dest"];
+  if (req.method !== "GET" || !PROXY_ROUTES.includes(req.routeOptions.url)) return null;
+  if (dest && dest !== "iframe") return null;
+  return typeof aid === "string" && /^[a-z0-9-]{1,80}$/.test(aid) ? aid : null;
 }
 
 const BLOCKED_DOMAINS = new Set([
@@ -146,6 +137,7 @@ const NEGATIVE_TTL_MS = {
 };
 const NEGATIVE_MAX_ENTRIES = 2048;
 const MEDIA_EXT_RE = /\.(ts|m4s|m4v|mp4|m4a|aac|mp3|vtt|srt|key|cmfv|cmfa)$/i;
+const MEDIA_TYPE_RE = /^(?:video|audio|image|font)\/|octet-stream/i;
 
 const SIGNED_REQUEST_HEADERS = [
   "x-api-key", "x-request-timestamp", "x-request-nonce",
@@ -275,7 +267,7 @@ function isDisabledMediaHost(raw) {
 }
 
 function looksLikePlaylistPath(pathname) {
-  return /m3u8/i.test(pathname) || /\.m3u$/i.test(pathname);
+  return /[./_-]m3u8?(?:\.php)?\/?$/i.test(pathname);
 }
 
 // MPEG-TS packets begin with 0x47; some hosts wrap them in a 64-byte fake PNG.
@@ -307,7 +299,9 @@ function isTransportStreamHead(head) {
 // are sniffed before any HTML/text size cap is applied.
 function createDecodedStream(response) {
   let stream = response;
-  for (const enc of encodingsToUndo(response.headers["content-encoding"] || "")) {
+  const encoding = response.headers["content-encoding"];
+  if (!encoding) return stream;
+  for (const enc of encodingsToUndo(encoding)) {
     let transform;
     if (enc === "identity") continue;
     if (enc === "gzip") transform = zlib.createGunzip();
@@ -325,35 +319,24 @@ function createDecodedStream(response) {
   return stream;
 }
 
-function peekFirstChunk(stream) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const cleanup = () => {
-      stream.off("readable", onReadable);
-      stream.off("end", onEnd);
-      stream.off("close", onClose);
-      stream.off("error", onError);
-    };
-    const finish = (fn, value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      fn(value);
-    };
-    const onReadable = () => {
-      const chunk = stream.read();
-      if (chunk !== null) finish(resolve, chunk);
-    };
-    const onEnd = () => finish(resolve, null);
-    const onClose = () => finish(resolve, null);
-    const onError = (error) => finish(reject, error);
-    stream.on("readable", onReadable);
-    stream.once("end", onEnd);
-    stream.once("close", onClose);
-    stream.once("error", onError);
-    if (stream.readableEnded) finish(resolve, null);
-    else onReadable();
-  });
+async function readBodyStart(reader, mediaTypeHint) {
+  const { value: first } = await reader.next();
+  if (!first || first.length >= 512) return first;
+  // A packet boundary can split the HLS marker, UTF-8 BOM or TS header.
+  // Unambiguous media can stream immediately, even with a tiny first write.
+  if (
+    mediaTypeHint && first[0] !== 0x47 && first[0] !== 0x89 &&
+    first[0] !== 0xef && !/^\s*(?:#|$)/.test(first.toString("utf8"))
+  ) return first;
+  const chunks = [first];
+  let size = first.length;
+  while (size < 512) {
+    const { value, done } = await reader.next();
+    if (done) break;
+    chunks.push(value);
+    size += value.length;
+  }
+  return Buffer.concat(chunks, size);
 }
 
 function decodeEntities(str) {
@@ -522,11 +505,8 @@ function rewriteTagAttributes(tag, tagName, attrs, close, rewriteUrl) {
   return changed ? `<${tagName}${next}${close}>` : tag;
 }
 
-function rewriteMarkupAttributes(html, rewriteUrl) {
-  const rewriteTags = (segment) =>
-    segment.replace(TAG_PATTERN, (tag, tagName, attrs, close) =>
-      rewriteTagAttributes(tag, tagName, attrs, close, rewriteUrl),
-    );
+function rewriteMarkup(html, rewriteTag) {
+  const rewriteTags = (segment) => segment.replace(TAG_PATTERN, rewriteTag);
   let out = "";
   let last = 0;
   for (const match of html.matchAll(RAW_TEXT_PATTERN)) {
@@ -539,7 +519,7 @@ function rewriteMarkupAttributes(html, rewriteUrl) {
   return out + rewriteTags(html.slice(last));
 }
 
-function rewriteHtml(html, targetUrl, proxyOrigin, proxyRoute = PROXY_ROUTE) {
+function rewriteHtml(html, targetUrl, proxyOrigin = "", proxyRoute = PROXY_ROUTE) {
   const baseUrl = new URL(unwrapProxyUrl(targetUrl.href));
   const origin = baseUrl.origin;
   const href = baseUrl.href;
@@ -564,23 +544,34 @@ function rewriteHtml(html, targetUrl, proxyOrigin, proxyRoute = PROXY_ROUTE) {
   // Keep the provider's <base> pointing upstream (Videm ships <base href="/">
   // and resolves api.php against it). It is pulled out here and put back
   // after the src/href rewrite so it never gets proxied.
-  let upstreamBaseTag = null;
-  const baseTagMatch = cleaned.match(/<base\b[^>]*>/i);
-  if (baseTagMatch) {
-    const hrefMatch = baseTagMatch[0].match(/\bhref\s*=\s*(["'])(.*?)\1/i);
-    const targetMatch = baseTagMatch[0].match(/\btarget\s*=\s*(["'])(.*?)\1/i);
-    let resolved = `${origin}/`;
+  let effectiveBase = baseUrl;
+  let upstreamBaseTag = "";
+  let baseHref, baseTarget;
+  if (/<base\b/i.test(cleaned)) {
+    cleaned = rewriteMarkup(cleaned, (tag, tagName, attrs) => {
+      if (tagName.toLowerCase() !== "base") return tag;
+      for (const [, , name, , double, single, bare] of attrs.matchAll(ATTR_PATTERN)) {
+        const value = double ?? single ?? bare ?? "";
+        if (name.toLowerCase() === "href") baseHref ??= value;
+        if (name.toLowerCase() === "target") baseTarget ??= value;
+      }
+      return "";
+    });
+  }
+  if (baseHref !== undefined || baseTarget !== undefined) {
     try {
-      const raw = hrefMatch ? decodeEntities(hrefMatch[2].trim()) : "/";
-      resolved = new URL(raw || "/", origin).href;
+      const resolved = new URL(decodeEntities(baseHref || ""), baseUrl);
+      if (
+        /^https?:$/.test(resolved.protocol) && !resolved.username &&
+        !resolved.password && resolved.origin !== proxyOrigin
+      ) effectiveBase = resolved;
     } catch {
-      /* keep the origin-root fallback */
+      /* Invalid bases fall back to the document URL. */
     }
     upstreamBaseTag =
-      `<base href="${resolved}"` +
-      (targetMatch ? ` target="${targetMatch[2]}"` : "") +
+      `<base href="${effectiveBase.href.replace(/&/g, "&amp;")}"` +
+      (baseTarget ? ` target="${baseTarget.replace(/"/g, "&quot;")}"` : "") +
       ">";
-    cleaned = cleaned.replace(/<base\b[^>]*>/gi, "");
   }
 
   // The relayed form of one URL attribute value, or null to leave it as is.
@@ -603,7 +594,7 @@ function rewriteHtml(html, targetUrl, proxyOrigin, proxyRoute = PROXY_ROUTE) {
     if (scheme && !/^https?$/i.test(scheme[1])) return null;
 
     try {
-      const abs = new URL(decoded, href).href;
+      const abs = new URL(decoded, effectiveBase).href;
       // No referer param here: one upstream file must map to exactly one
       // proxy URL (see rewriteJsImports).
       // The subtitle picker appends a country code to this prefix at
@@ -643,29 +634,24 @@ function rewriteHtml(html, targetUrl, proxyOrigin, proxyRoute = PROXY_ROUTE) {
 
   // That pass only sees quoted src/href/data-src/data-api. Walk real tags
   // for unquoted values, srcset lists, posters and POST form targets.
-  cleaned = rewriteMarkupAttributes(cleaned, proxyAttrUrl);
+  cleaned = rewriteMarkup(cleaned, (tag, name, attrs, close) =>
+    rewriteTagAttributes(tag, name, attrs, close, proxyAttrUrl),
+  );
 
-  // Posters and backdrops often live in inline CSS.
+  // Inline CSS inherits the document base, including for root-relative paths.
+  const inlineRoute = proxyOrigin + proxyRoute;
   cleaned = cleaned.replace(
     /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi,
     (match, open, css, close) =>
-      open + rewriteCss(css, baseUrl, proxyRoute) + close,
+      open + rewriteCss(css, effectiveBase, inlineRoute) + close,
   );
   cleaned = cleaned.replace(
     /\bstyle=(["'])([\s\S]*?)\1/gi,
     (match, quote, css) =>
-      `style=${quote}${rewriteCss(css, baseUrl, proxyRoute)}${quote}`,
+      `style=${quote}${rewriteCss(css, effectiveBase, inlineRoute)}${quote}`,
   );
 
-  if (upstreamBaseTag) {
-    if (/<head[^>]*>/i.test(cleaned)) {
-      cleaned = cleaned.replace(/(<head[^>]*>)/i, `$1\n${upstreamBaseTag}`);
-    } else {
-      cleaned = `${upstreamBaseTag}\n${cleaned}`;
-    }
-  }
-
-  const scriptTag = `<script>window.__MOVIE_PROXY_TARGET__=${JSON.stringify(href).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ORIGIN__=${JSON.stringify(origin).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ROUTE__=${JSON.stringify(proxyRoute).replace(/</g, "\\u003c")};</script><script src="/js/movie-proxy-client.js.v2.js?v=20261219.1"></script>`;
+  const scriptTag = `<script>window.__MOVIE_PROXY_TARGET__=${JSON.stringify(href).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ORIGIN__=${JSON.stringify(origin).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ROUTE__=${JSON.stringify(proxyRoute).replace(/</g, "\\u003c")};</script><script src="/js/movie-proxy-client.js.v2.js?v=20261220.1"></script>`;
 
   // Some players (2vcdn.skin) call `$` without loading jQuery, which aborts
   // their boot. Inject full jQuery (they use $.ajax) when the page uses `$(`
@@ -680,13 +666,11 @@ function rewriteHtml(html, targetUrl, proxyOrigin, proxyRoute = PROXY_ROUTE) {
     jqueryTag = `<script src="${jqueryUrl}"></script>`;
   }
 
-  if (/<head[^>]*>/i.test(cleaned)) {
-    cleaned = cleaned.replace(
-      /(<head[^>]*>)/i,
-      `$1\n${scriptTag}\n${jqueryTag}`,
-    );
+  const injection = `${scriptTag}\n${jqueryTag}\n${upstreamBaseTag}`;
+  if (/<head\b[^>]*>/i.test(cleaned)) {
+    cleaned = cleaned.replace(/<head\b[^>]*>/i, (head) => `${head}\n${injection}`);
   } else {
-    cleaned = scriptTag + "\n" + jqueryTag + "\n" + cleaned;
+    cleaned = `${injection}\n${cleaned}`;
   }
 
   // Avoid quirks mode on pages without a doctype. Must stay the last step.
@@ -908,8 +892,7 @@ export function registerMovieRelay(
     // relay on the main site.
     relayHost = "",
     // Site hostnames whose pages may frame the relay host
-    // (MOVIE_RELAY_EMBEDDERS). Defaults to the relay's parent domain and its
-    // subdomains (m.example.com -> example.com, *.example.com).
+    // (MOVIE_RELAY_EMBEDDERS). Self-hosted relays default to their parent domain.
     embedders = [],
     // Called with { ev, name, src, kind, id, ip } for movies UI beacons
     // (lib/movie-report.js turns them into Discord reports).
@@ -999,6 +982,7 @@ export function registerMovieRelay(
     let resolve;
     const pending = new Promise((done) => { resolve = done; });
     const settle = () => {
+      if (inflight.get(key) !== pending) return;
       response.off("finish", settle);
       response.off("close", settle);
       inflight.delete(key);
@@ -1063,7 +1047,7 @@ export function registerMovieRelay(
           ? !matchesRoute(path, RELAY_HOST_PATHS)
           : matchesRoute(path, RELAY_ROUTES)
       ) {
-        return reply.code(404).type("text/plain").send("Not found");
+        return reply.code(404).header("Cache-Control", "no-store").type("text/plain").send("Not found");
       }
     });
   }
@@ -1160,25 +1144,33 @@ export function registerMovieRelay(
       attempt(target, MAX_REDIRECTS);
     });
   }
+
+  function relayError(req, reply, status, detail, noticeUrl) {
+    const aid = watchAttempt(req);
+    reply.code(status).header("Cache-Control", "no-store").header("CDN-Cache-Control", "no-store");
+    if (!aid) return reply.type("text/plain").send(detail);
+    const message = status === 451 ? "Unavailable for legal reasons (HTTP 451)." :
+      `The provider page could not load (HTTP ${status}).`;
+    // The untagged link shows the provider's original notice on demand.
+    const notice = noticeUrl ? ` <a href="${proxyRouteFor(req)}?url=${encodeURIComponent(noticeUrl)}">Read the provider’s notice</a>` : "";
+    const event = { type: "aetheris-movie-page-error", aid, status };
+    return reply
+      .header("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; frame-ancestors ${frameAncestors}`)
+      .type("text/html; charset=utf-8").send(`<!doctype html><meta charset="utf-8"><title>${message}</title><p>${message}${notice}</p><script>parent.postMessage(${JSON.stringify(event)}, "*")</script>`);
+  }
+
   server.register(async function (fastify) {
     fastify.addHook("onRequest", async (req, reply) => {
-      if (
-        req.method === "OPTIONS" ||
-        ![PROXY_ROUTE, PROXY_ROUTE_V2, "/api.php", "/hls-resolve"].includes(
-          req.routeOptions.url,
-        )
-      )
+      if (req.method === "OPTIONS" || !RELAY_ROUTES.includes(req.routeOptions.url))
         return;
+      reply.header("Cache-Control", "no-store");
       try {
         relaySignals.set(req.raw, await enterRelay(req.raw, reply.raw, rawClientIp(req.raw)));
       } catch (error) {
         if (reply.raw.destroyed) return reply.hijack();
         if (error.code !== "WORK_BUSY") throw error;
-        return reply.code(503)
-          .header("Access-Control-Allow-Origin", "*")
-          .header("Retry-After", "1")
-          .header("Cache-Control", "no-store")
-          .send("Movie relay is busy. Please retry shortly.");
+        reply.header("Access-Control-Allow-Origin", "*").header("Retry-After", "1");
+        return relayError(req, reply, 503, "Movie relay is busy. Please retry shortly.");
       }
     });
     // Relay request bodies byte-for-byte, including form and multipart POSTs.
@@ -1190,11 +1182,10 @@ export function registerMovieRelay(
     );
     const handleMovieProxy = async (req, reply) => {
       const signal = relaySignals.get(req.raw);
+      const fail = (status, detail) => relayError(req, reply, status, detail);
       let rawTarget = req.query.url;
-      if (!rawTarget || typeof rawTarget !== "string") {
-        reply.code(400).send("Missing url query parameter");
-        return;
-      }
+      if (!rawTarget || typeof rawTarget !== "string")
+        return fail(400, "Missing url query parameter");
 
       // Relayed pages are only meant to run inside the movies player frame.
       // Refusing top-level navigations stops a crafted link from opening
@@ -1210,45 +1201,20 @@ export function registerMovieRelay(
 
       rawTarget = unwrapProxyUrl(rawTarget);
 
-      // Only the movies UI tags its outer watch-page navigation. Failed assets,
-      // API calls and nested frames must not tear down a working player.
-      const attemptId = req.method === "GET" &&
-        (!req.headers["sec-fetch-dest"] || req.headers["sec-fetch-dest"] === "iframe") &&
-        typeof req.query.attempt === "string" && /^[a-z0-9-]{1,80}$/.test(req.query.attempt)
-        ? req.query.attempt : null;
+      const attemptId = watchAttempt(req);
       const proxyRoute = proxyRouteFor(req);
-      function sendFrameError(status, noticeUrl) {
-        const message = status === 451 ? "Unavailable for legal reasons (HTTP 451)." :
-          `The provider page could not load (HTTP ${status}).`;
-        // The untagged URL shows the provider's full original notice inside the
-        // frame on demand. The movies UI switches sources on the posted event;
-        // this page itself performs no retries.
-        const notice = noticeUrl ? ` <a href="${proxyRoute}?url=${encodeURIComponent(noticeUrl)}">Read the provider’s notice</a>` : "";
-        const event = { type: "aetheris-movie-page-error", aid: attemptId, status };
-        return reply.code(status).header("Cache-Control", "no-store")
-          .header("Content-Security-Policy", `default-src 'none'; script-src 'unsafe-inline'; frame-ancestors ${frameAncestors}`)
-          .type("text/html; charset=utf-8").send(`<!doctype html><meta charset="utf-8"><title>${message}</title><p>${message}${notice}</p><script>parent.postMessage(${JSON.stringify(event)}, "*")</script>`);
-      }
 
-      if (isDecoyAdImage(rawTarget)) {
-        reply.code(403).send("Blocked decoy media fragment");
-        return;
-      }
+      if (isDecoyAdImage(rawTarget)) return fail(403, "Blocked decoy media fragment");
       if (isDisabledMediaHost(rawTarget)) {
-        reply
-          .code(502)
-          .header("Access-Control-Allow-Origin", "*")
-          .header("Cache-Control", "no-store")
-          .type("text/plain")
-          .send("Upstream media host disabled: placeholder segments.");
-        return;
+        reply.header("Access-Control-Allow-Origin", "*");
+        return fail(502, "Upstream media host disabled: placeholder segments.");
       }
 
       let proxyOrigin;
       try {
         proxyOrigin = requestOrigin(req);
       } catch {
-        return reply.code(400).send("Invalid request host");
+        return fail(400, "Invalid request host");
       }
 
       if (rawTarget === "about:blank") {
@@ -1272,7 +1238,7 @@ export function registerMovieRelay(
             throw new Error();
           customReferer = ref.href;
         } catch {
-          return reply.code(400).send("Invalid referer parameter");
+          return fail(400, "Invalid referer parameter");
         }
       }
 
@@ -1345,14 +1311,11 @@ export function registerMovieRelay(
         }
         currentUrl = await validateUrl(rawTarget, signal);
       } catch (err) {
-        reply.code(403).send(`SSRF validation failed: ${err.message}`);
-        return;
+        return fail(403, `SSRF validation failed: ${err.message}`);
       }
 
-      if (BLOCKED_DOMAINS.has(currentUrl.hostname.toLowerCase())) {
-        reply.code(403).send("Blocked domain");
-        return;
-      }
+      if (BLOCKED_DOMAINS.has(currentUrl.hostname.toLowerCase()))
+        return fail(403, "Blocked domain");
 
       if (req.method === "GET" && isCachedVersionFile(currentUrl)) {
         const cached = versionCache.get(currentUrl.host);
@@ -1370,12 +1333,23 @@ export function registerMovieRelay(
       let workerRetries = 0;
       let rangeRetried = false;
       let upstreamRes = null;
+      let decoded, reader, firstChunk, isM3u8;
       let method = req.method;
       let body = Buffer.isBuffer(req.body) ? req.body : null;
 
+      function decodeError(error) {
+        upstreamRes.destroy();
+        decoded?.destroy();
+        if (signal.aborted) {
+          reply.raw.destroy();
+          return;
+        }
+        return fail(502, "Could not decode the provider response: " + error.message);
+      }
+
       while (redirectCount <= MAX_REDIRECTS) {
         if (BLOCKED_DOMAINS.has(currentUrl.hostname.toLowerCase()))
-          return reply.code(403).send("Blocked domain");
+          return fail(403, "Blocked domain");
         const refUrl = customReferer || currentUrl.href;
         const refOrigin = new URL(refUrl).origin;
 
@@ -1478,26 +1452,10 @@ export function registerMovieRelay(
           console.warn(
             `[movie-proxy] upstream error ${currentUrl.host}: ${err.code || "unknown"}`,
           );
-          if (attemptId) return sendFrameError(502);
-          reply.header("Cache-Control", "no-store");
-          reply.code(502).send(`Upstream request error: ${err.message}`);
-          return;
+          return fail(502, `Upstream request error: ${err.message}`);
         }
 
         const status = upstreamRes.statusCode;
-        const responseType = String(
-          upstreamRes.headers["content-type"] || "",
-        ).toLowerCase();
-        if (
-          status === 206 &&
-          sentRange &&
-          !rangeRetried &&
-          (responseType.includes("mpegurl") || responseType.includes("m3u8"))
-        ) {
-          rangeRetried = true;
-          upstreamRes.destroy();
-          continue;
-        }
         if (
           status === 500 &&
           (method === "GET" || method === "HEAD") &&
@@ -1549,27 +1507,50 @@ export function registerMovieRelay(
             }
             continue;
           } catch (err) {
-            reply
-              .code(403)
-              .send(`Redirect target validation failed: ${err.message}`);
-            return;
+            return fail(403, `Redirect target validation failed: ${err.message}`);
           }
         }
 
+        if (attemptId && ([404, 410, 451].includes(status) || status >= 500)) {
+          upstreamRes.destroy();
+          return relayError(req, reply, status, null, status === 451 ? currentUrl.href : null);
+        }
+
+        // Sniff before forwarding headers: an extensionless range probe can
+        // reveal a playlist only after its first bytes have been decoded.
+        const type = upstreamRes.headers["content-type"] || "";
+        const probe = sentRange && status === 206 &&
+          (method === "GET" || method === "HEAD");
+        // A second 206 can be a later slice without the original #EXTM3U.
+        // API aliases such as /api/m3u8 may return JSON. They are only a
+        // hint to avoid Range; the response still determines the format.
+        isM3u8 = (rangeRetried && status === 206) || /mpegurl|m3u8/i.test(type) ||
+          (/\.m3u8?$/i.test(currentUrl.pathname) && !/json/i.test(type));
+        if (req.method !== "HEAD" && !(probe && isM3u8)) {
+          try {
+            decoded = createDecodedStream(upstreamRes);
+            reader = decoded[Symbol.asyncIterator]();
+            firstChunk = await readBodyStart(reader, MEDIA_TYPE_RE.test(type));
+          } catch (error) {
+            return decodeError(error);
+          }
+          const head = firstChunk?.subarray(0, 512);
+          if (head?.includes(0) || isTransportStreamHead(head)) isM3u8 = false;
+          else if (head && /^\s*#(?:EXTM3U|EXT-X-)/.test(head.toString("utf8")))
+            isM3u8 = true;
+        }
+        if (probe && isM3u8) {
+          rangeRetried = true;
+          decoded?.destroy();
+          upstreamRes.destroy();
+          continue;
+        }
         break;
       }
 
-      if (redirectCount > MAX_REDIRECTS) {
-        if (attemptId) return sendFrameError(508);
-        reply.code(508).send("Too many redirects");
-        return;
-      }
+      if (redirectCount > MAX_REDIRECTS) return fail(508, "Too many redirects");
 
       const status = upstreamRes.statusCode;
-      if (attemptId && ([404, 410, 451].includes(status) || status >= 500)) {
-        upstreamRes.destroy();
-        return sendFrameError(status, status === 451 ? currentUrl.href : null);
-      }
       reply.code(status);
 
       const filterHeaders = [
@@ -1593,20 +1574,26 @@ export function registerMovieRelay(
         "strict-transport-security",
         "etag",
         "content-md5",
-        // Relayed text embeds per-visit tokens; it must never be cached.
+        // The pull zone can share one path cache entry across all targets.
+        "cache-control",
+        "cdn-cache-control",
+        "cloudflare-cdn-cache-control",
+        "surrogate-control",
+        "age",
         "last-modified",
         "expires",
       ];
 
+      // Keep provider headers off generated errors, including body failures.
+      const passthrough = {};
       for (const [k, v] of Object.entries(upstreamRes.headers)) {
-        if (!filterHeaders.includes(k.toLowerCase())) {
-          reply.header(k, v);
-        }
+        if (!filterHeaders.includes(k.toLowerCase())) passthrough[k] = v;
       }
-
-      reply.header("Access-Control-Allow-Origin", "*");
-      reply.header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
-      reply.header("Access-Control-Allow-Headers", "*");
+      passthrough["cache-control"] = "no-store";
+      passthrough["cdn-cache-control"] = "no-store";
+      passthrough["access-control-allow-origin"] = "*";
+      passthrough["access-control-allow-methods"] = "GET, HEAD, POST, OPTIONS";
+      passthrough["access-control-allow-headers"] = "*";
 
       const cleanPath = currentUrl.pathname.toLowerCase();
       let forcedMime = null;
@@ -1618,22 +1605,9 @@ export function registerMovieRelay(
       else if (cleanPath.endsWith(".ttf")) forcedMime = "font/ttf";
       else if (cleanPath.endsWith(".svg")) forcedMime = "image/svg+xml";
 
-      if (forcedMime) {
-        reply.type(forcedMime);
-        reply.raw.setHeader("Content-Type", forcedMime);
-      }
+      if (forcedMime) passthrough["content-type"] = forcedMime;
 
-      const contentType = (
-        reply.getHeader("content-type") ||
-        upstreamRes.headers["content-type"] ||
-        ""
-      )
-        .toString()
-        .toLowerCase();
-      const isM3u8 =
-        contentType.includes("mpegurl") ||
-        contentType.includes("m3u8") ||
-        cleanPath.endsWith(".m3u8");
+      const contentType = String(passthrough["content-type"] || "").toLowerCase();
       const isHtml =
         contentType.includes("text/html") ||
         contentType.includes("application/xhtml+xml");
@@ -1646,7 +1620,7 @@ export function registerMovieRelay(
         cleanPath.endsWith(".mjs");
       const isCss =
         contentType.includes("text/css") || cleanPath.endsWith(".css");
-      // Embeds often label m3u8/JSON as text/plain, so sniff those.
+      // Embeds often label JSON as text/plain.
       const isPlain =
         contentType.startsWith("text/plain") &&
         !cleanPath.match(
@@ -1672,38 +1646,6 @@ export function registerMovieRelay(
         negativeCacheSet(cacheKey, upstreamRes.statusCode);
       }
 
-      if (isM3u8) {
-        reply.removeHeader("accept-ranges");
-        reply.removeHeader("content-range");
-      }
-
-      // Some stream proxies return a COMPLETE HLS manifest with status 206,
-      // even without a Range request. It still needs URL rewriting: native HLS
-      // otherwise resolves its relative media/key URLs against /movie-proxy.
-      // A genuinely partial manifest cannot be rewritten safely.
-      if (req.method !== "HEAD" && isM3u8 && upstreamRes.statusCode === 206) {
-        const range = upstreamRes.headers["content-range"];
-        const match = /^bytes 0-(\d+)\/(\d+)$/.exec(String(range || ""));
-        const complete =
-          !range || (match && Number(match[1]) + 1 === Number(match[2]));
-        if (!complete) {
-          upstreamRes.destroy();
-          for (const name of [
-            "content-length",
-            "content-range",
-            "content-encoding",
-          ])
-            reply.removeHeader(name);
-          return reply
-            .code(502)
-            .type("text/plain")
-            .send("Provider returned an incomplete HLS playlist.");
-        }
-        reply.code(200);
-        reply.removeHeader("content-range");
-        reply.removeHeader("accept-ranges");
-      }
-
       const declaredLength = Number(upstreamRes.headers["content-length"]);
       const decodeBody = Boolean(
         upstreamRes.headers["content-encoding"] &&
@@ -1711,77 +1653,33 @@ export function registerMovieRelay(
             (enc) => enc !== "identity",
           ),
       );
-      // reply.header() is ignored after hijack(), so cache hits and streams
-      // write headers raw. The body is decoded below before anything is sent.
-      const passthroughHeaders = (dropLength = false) => {
-        const passthrough = {};
-        for (const [k, v] of Object.entries(upstreamRes.headers)) {
-          const lk = k.toLowerCase();
-          if (
-            lk === "transfer-encoding" ||
-            lk === "connection" ||
-            lk === "keep-alive"
-          )
-            continue;
-          if (filterHeaders.includes(lk)) continue;
-          if (isM3u8 && (lk === "accept-ranges" || lk === "content-range"))
-            continue;
-          if (dropLength && lk === "content-length") continue;
-          passthrough[k] = v;
+      if (decodeBody || isM3u8) delete passthrough["content-length"];
+      let playlistLength;
+      if (isM3u8) {
+        // Some providers return a full playlist as 206 even on the second
+        // request. Only a range covering the entire representation is usable.
+        if (status === 206 || (status === 200 && passthrough["content-range"])) {
+          const match = /^bytes 0-(\d+)\/(\d+)$/i.exec(passthrough["content-range"] || "");
+          if (!match || Number(match[1]) + 1 !== Number(match[2])) {
+            decoded?.destroy();
+            upstreamRes.destroy();
+            return fail(502, "Provider returned an incomplete HLS playlist.");
+          }
+          playlistLength = Number(match[2]);
+          reply.code(200);
         }
-        if (forcedMime) passthrough["content-type"] = forcedMime;
-        // Pull-zone CDNs (Bunny mirrors) cache by path: never let upstream
-        // segment cache headers pin one dynamic /movie-proxy response there.
-        passthrough["cache-control"] = "no-store";
-        delete passthrough["age"];
-        passthrough["access-control-allow-origin"] = "*";
-        passthrough["access-control-allow-methods"] =
-          "GET, HEAD, POST, OPTIONS";
-        passthrough["access-control-allow-headers"] = "*";
-        return passthrough;
-      };
+        delete passthrough["accept-ranges"];
+        delete passthrough["content-range"];
+        passthrough["content-type"] = "application/vnd.apple.mpegurl";
+      }
 
       if (req.method === "HEAD") {
-        const passthrough = passthroughHeaders(decodeBody);
         reply.raw.on("error", () => {});
         reply.hijack();
         reply.raw.writeHead(reply.statusCode, passthrough);
         reply.raw.end();
         upstreamRes.destroy();
         return;
-      }
-
-      let decoded = upstreamRes;
-      if (decodeBody) {
-        try {
-          decoded = createDecodedStream(upstreamRes);
-        } catch (error) {
-          upstreamRes.destroy();
-          reply.removeHeader("content-length");
-          reply.removeHeader("content-encoding");
-          return reply
-            .code(502)
-            .type("text/plain")
-            .send("Could not decode the provider response: " + error.message);
-        }
-      }
-
-      let firstChunk;
-      try {
-        firstChunk = await peekFirstChunk(decoded);
-      } catch (error) {
-        upstreamRes.destroy();
-        decoded.destroy?.();
-        if (signal.aborted) {
-          reply.raw.destroy();
-          return;
-        }
-        reply.removeHeader("content-length");
-        reply.removeHeader("content-encoding");
-        return reply
-          .code(502)
-          .type("text/plain")
-          .send("Could not decode the provider response: " + error.message);
       }
 
       const headBytes = firstChunk
@@ -1796,31 +1694,24 @@ export function registerMovieRelay(
           ? firstChunk.subarray(fakePngPrefix, fakePngPrefix + 512)
           : headBytes,
       );
-      const mediaTypeHint =
-        MEDIA_EXT_RE.test(cleanPath) ||
-        contentType.startsWith("video/") ||
-        contentType.startsWith("audio/") ||
-        contentType.startsWith("image/") ||
-        contentType.includes("octet-stream") ||
-        contentType.startsWith("font/");
-      const binary =
-        mediaTypeHint || isTs || fakePngPrefix > 0 || headBytes.includes(0x00);
+      const binary = !isM3u8 && (
+        MEDIA_EXT_RE.test(cleanPath) || MEDIA_TYPE_RE.test(contentType) ||
+        isTs || fakePngPrefix > 0 || headBytes.includes(0x00)
+      );
 
       if (binary) {
         let first = firstChunk;
-        let strippedPrefix = false;
         if (fakePngPrefix && first) {
           first = first.subarray(fakePngPrefix);
-          strippedPrefix = true;
+          delete passthrough["content-length"];
         }
-        const passthrough = passthroughHeaders(decodeBody || strippedPrefix);
         if (isTs) {
           // Doomsday labels TS segments with random MIME types and 360p pages
           // arrive as text/html. A neutral binary type keeps browsers and
           // native HLS from trying to parse the segment as text.
           passthrough["content-type"] = "application/octet-stream";
         } else if (
-          !forcedMime &&
+          !forcedMime && !contentType.startsWith("text/vtt") &&
           (contentType.startsWith("text/") ||
             contentType.includes("json") ||
             contentType.includes("javascript") ||
@@ -1829,8 +1720,6 @@ export function registerMovieRelay(
         ) {
           passthrough["content-type"] = "application/octet-stream";
         }
-        delete passthrough["content-encoding"];
-
         const isSegmentLike =
           MEDIA_EXT_RE.test(cleanPath) ||
           /\/seg\//i.test(cleanPath) ||
@@ -1841,7 +1730,7 @@ export function registerMovieRelay(
         const captureMedia =
           cacheableRead &&
           SEGMENT_CACHE_BYTES > 0 &&
-          upstreamRes.statusCode === 200 &&
+          status === 200 && upstreamRes.headers["content-range"] === undefined &&
           isSegmentLike &&
           !(
             Number.isFinite(declaredLength) &&
@@ -1849,16 +1738,10 @@ export function registerMovieRelay(
           );
         let captureChunks = captureMedia ? [] : null;
         let captureSize = 0;
-        let captureSettled = false;
-        const settleCapture = () => {
-          if (captureSettled) return;
-          captureSettled = true;
-          settleMediaFetch?.();
-        };
         if (captureMedia) {
           settleMediaFetch ??= trackMediaFetch(cacheKey, reply.raw);
         } else {
-          settleCapture();
+          settleMediaFetch?.();
         }
 
         const waitDrain = () => {
@@ -1879,7 +1762,7 @@ export function registerMovieRelay(
             captureSize += chunk.length;
             if (captureSize > SEGMENT_MAX_ENTRY_BYTES) {
               captureChunks = null;
-              settleCapture();
+              settleMediaFetch?.();
             } else {
               captureChunks.push(chunk);
             }
@@ -1893,12 +1776,16 @@ export function registerMovieRelay(
         try {
           if (first) await writeChunk(first);
           if (first && !reply.raw.destroyed) {
-            for await (const chunk of decoded) {
+            for await (const chunk of reader) {
               if (reply.raw.destroyed) break;
               await writeChunk(chunk);
             }
           }
-          if (captureChunks && upstreamRes.complete) {
+          // Upstream HTTP can be complete while the decoder still has bytes.
+          if (
+            captureChunks && captureSize && upstreamRes.complete &&
+            decoded.readableEnded && !signal.aborted && !reply.raw.destroyed
+          ) {
             const body = Buffer.concat(captureChunks, captureSize);
             bodyCacheSet(cacheKey, {
               status: 200,
@@ -1909,14 +1796,14 @@ export function registerMovieRelay(
               body,
             });
           }
-          settleCapture();
           if (!reply.raw.destroyed) reply.raw.end();
         } catch (error) {
-          settleCapture();
           if (!reply.raw.destroyed) reply.raw.destroy();
           if (!signal.aborted)
             console.warn("[movie-proxy] stream closed:", error.message);
         } finally {
+          settleMediaFetch?.();
+          if (!decoded.readableEnded) decoded.destroy();
           if (!upstreamRes.destroyed && !upstreamRes.complete)
             upstreamRes.destroy();
         }
@@ -1933,65 +1820,24 @@ export function registerMovieRelay(
             : isJs
               ? MAX_SCRIPT_BYTES
               : MAX_TEXT_BYTES;
-        if (firstChunk) {
-          decodedSize += firstChunk.length;
+        let chunk = firstChunk;
+        while (chunk) {
+          decodedSize += chunk.length;
           if (decodedSize > maxTextBytes)
             throw new Error(
               `Upstream text response exceeds ${Math.round(maxTextBytes / 1024 / 1024)} MB.`,
             );
-          chunks.push(firstChunk);
-          for await (const chunk of decoded) {
-            decodedSize += chunk.length;
-            if (decodedSize > maxTextBytes)
-              throw new Error(
-                `Upstream text response exceeds ${Math.round(maxTextBytes / 1024 / 1024)} MB.`,
-              );
-            chunks.push(chunk);
-          }
+          chunks.push(chunk);
+          chunk = (await reader.next()).value;
         }
         decompressed = Buffer.concat(chunks, decodedSize);
       } catch (error) {
-        upstreamRes.destroy();
-        decoded.destroy?.();
-        if (signal.aborted) {
-          reply.raw.destroy();
-          return;
-        }
-        reply.removeHeader("content-length");
-        reply.removeHeader("content-encoding");
-        return reply
-          .code(502)
-          .type("text/plain")
-          .send("Could not decode the provider response: " + error.message);
+        return decodeError(error);
       }
-      reply.removeHeader("content-length");
-
-      // Some hosts label video segments text/html; decoding them as UTF-8
-      // would corrupt them. NUL bytes mean binary.
-      if (decompressed.slice(0, 512).includes(0x00)) {
-        // Segments that come through the text path (extension-less
-        // /proxy?data= hosts) are just as cacheable as .ts URLs.
-        if (
-          cacheableRead &&
-          upstreamRes.statusCode === 200 &&
-          SEGMENT_CACHE_BYTES > 0 &&
-          decompressed.length <= SEGMENT_MAX_ENTRY_BYTES
-        ) {
-          bodyCacheSet(cacheKey, {
-            status: 200,
-            headers: {
-              "content-type": "application/octet-stream",
-              "content-length": decompressed.length,
-              "access-control-allow-origin": "*",
-              "access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
-              "access-control-allow-headers": "*",
-            },
-            body: decompressed,
-          });
-        }
-        return reply.type("application/octet-stream").send(decompressed);
-      }
-
+      if (playlistLength !== undefined && !decodeBody && playlistLength !== decodedSize)
+        return fail(502, "Provider returned an incomplete HLS playlist.");
+      delete passthrough["content-length"];
+      reply.headers(passthrough);
       reply.header(
         "Cache-Control",
         "no-store, no-cache, must-revalidate, max-age=0",
@@ -2001,7 +1847,6 @@ export function registerMovieRelay(
       const rawBody = decompressed.toString("utf-8");
 
       const trimmedStart = rawBody.trimStart();
-      const sniffM3u8 = isPlain && /^#EXTM3U|^#EXT-X-/.test(trimmedStart);
       const sniffJson =
         isPlain &&
         (trimmedStart.startsWith("{") || trimmedStart.startsWith("["));
@@ -2019,14 +1864,14 @@ export function registerMovieRelay(
         reply.header("Content-Security-Policy", relayCsp);
         reply.header("content-length", Buffer.byteLength(rewritten));
         reply.send(rewritten);
-      } else if (isHtml) {
+      } else if (isHtml && !isM3u8) {
         // Not recognisable HTML; serve unmodified rather than as a download.
         reply.type("text/html; charset=utf-8");
         reply.raw.setHeader("Content-Type", "text/html; charset=utf-8");
         reply.header("Content-Security-Policy", relayCsp);
         reply.header("content-length", Buffer.byteLength(rawBody));
         reply.send(rawBody);
-      } else if (isM3u8 || sniffM3u8) {
+      } else if (isM3u8) {
         const rewritten = rewriteM3u8(
           rawBody,
           currentUrl,
@@ -2082,7 +1927,7 @@ export function registerMovieRelay(
       }
     };
 
-    for (const route of [PROXY_ROUTE, PROXY_ROUTE_V2]) {
+    for (const route of PROXY_ROUTES) {
       fastify.route({
         method: ["GET", "HEAD", "POST"],
         url: route,

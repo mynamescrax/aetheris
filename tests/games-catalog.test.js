@@ -157,6 +157,48 @@ test("the server accepts every catalog shape the client reader does", async () =
   assert.equal(iscatalogpayload(null), false);
 });
 
+test("server catalog validation requires a usable target for the requested provider", async () => {
+  const { iscatalogpayload } = await import("../lib/game-catalogs.js");
+  for (const payload of [[], { games: [] }, [null], [{ title: "No URL" }],
+    [{ name: "A", location: "javascript:void(0)" }], [{ title: " ", url: "/A" }]])
+    assert.equal(iscatalogpayload(payload, "velara"), false);
+  assert.equal(iscatalogpayload({ games: [null, { title: "A", location: "a.html" }] }, "velara"), true);
+  assert.equal(iscatalogpayload([{ name: "B", html: "/b" }], "truffled"), true);
+  assert.equal(iscatalogpayload({ c: { name: "C", url: "/c" } }, "selenite"), false);
+  assert.equal(iscatalogpayload({ c: { name: "C", directory: "c" } }, "selenite"), true);
+  assert.equal(iscatalogpayload([{ name: "[!] COMMENTS", url: "/promo" }], "gnmath"), false);
+});
+
+test("empty and unusable refreshes preserve the last working catalog and back off", async (t) => {
+  const Fastify = (await import("fastify")).default;
+  const { registerGameCatalogs } = await import("../lib/game-catalogs.js");
+  const app = Fastify();
+  t.after(() => app.close());
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const good = [{ title: "World", location: "world.html" }];
+  const updated = [{ title: "Space", location: "space.html" }];
+  const replies = [good, [], [{ title: "Unavailable" }], updated];
+  let calls = 0;
+  registerGameCatalogs(app, { download: async () => replies[calls++] });
+  const read = async () => (await app.inject("/api/games/catalog/velara")).json();
+  assert.deepEqual(await read(), good);
+  now += 15 * 60_000 + 1;
+  for (const delay of [60_000, 120_000]) {
+    assert.deepEqual(await read(), good);
+    await new Promise(resolve => setImmediate(resolve));
+    const before = calls;
+    now += delay - 1;
+    assert.deepEqual(await read(), good);
+    assert.equal(calls, before);
+    now++;
+  }
+  assert.deepEqual(await read(), good);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await read(), updated);
+  assert.equal(calls, 4);
+});
+
 test("gnmath is served from the saved snapshot, not the network", async () => {
   const Fastify = (await import("fastify")).default;
   const { registerGameCatalogs } = await import("../lib/game-catalogs.js");
@@ -610,6 +652,55 @@ test("a fast catalog failure does not resolve readiness before a working source"
   assert.equal(ready, false);
   release([{ id: "local-world", title: "World", html: "world.html" }]);
   assert.equal((await loading).length, 1);
+});
+
+test("empty and fully filtered providers remain retryable in a partial browser cache", async () => {
+  const { sandbox: c, urls } = catalog();
+  c.getcachedgames = async () => null;
+  const writes = [];
+  c.setcachedgames = (data, errors) => writes.push({ data, errors: Array.from(errors) });
+  c.dispatchEvent = () => {};
+  c.console = { error() {} };
+  const payloads = [
+    [{ id: "local", title: "Local", html: "local.html" }],
+    [], { games: [{ name: "No target" }] }, [{ title: "Bad", location: "javascript:void(0)" }],
+    { id: { name: "Missing directory" } },
+  ];
+  c.fetchjson = async url => payloads[urls.indexOf(url)];
+  await c.loadgamesdata();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.games.length, 1);
+  assert.deepEqual(writes.at(-1).errors.sort(), Array.from(urls).slice(1).sort());
+  payloads[3] = [{ title: "Working", location: "working.html" }];
+  await c.gamesretryfailed();
+  assert.equal(c.games.length, 2);
+  assert.deepEqual(writes.at(-1).errors.sort(), [urls[1], urls[2], urls[4]].sort());
+  assert.equal(c.gamesLoading, false);
+});
+
+test("an incomplete forced refresh keeps the saved library until every provider recovers", async () => {
+  const { sandbox: c, urls, merge, normalize } = catalog();
+  const seed = merge([[normalize({ title: "Saved", html: "saved.html" }, "aetheris")]]);
+  c.getcachedgames = async () => ({ data: seed, errors: [] });
+  const writes = [];
+  c.setcachedgames = data => writes.push(data);
+  c.dispatchEvent = () => {};
+  c.console = { error() {} };
+  await c.loadgamesdata();
+  const calls = [];
+  c.fetchjson = async url => {
+    calls.push(url);
+    if (url === urls[0]) return [];
+    return [{ name: "Other", url: "other.html", directory: "other" }];
+  };
+  await c.gamesretryfailed(true);
+  assert.deepEqual(calls, Array.from(urls));
+  assert.ok(c.games.some(game => game.title === "Saved"));
+  assert.deepEqual(Array.from(c.gamesLoadErrors), [urls[0]]);
+  assert.equal(writes.length, 0);
+  c.fetchjson = async () => [{ title: "Fresh", html: "fresh.html" }];
+  await c.gamesretryfailed();
+  assert.deepEqual(Array.from(writes[0], game => game.title), ["Fresh", "Other"]);
 });
 
 test("retrying a partial cached library keeps usable cards and alternates through an outage", async () => {

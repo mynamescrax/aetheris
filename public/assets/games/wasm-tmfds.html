@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
     <title>The Message From Deep Space</title>
+    <base href="https://cdn.jsdelivr.net/gh/dashiellbenton/ports@eba8ce5c67b504f01f3c536ffdbd4275e18d78b6/tmfds/">
     <style>
       /* black, not the Unity brown: whatever the canvas does not cover reads as a
          letterbox bar rather than a strip of a different colour hanging off the bottom */
@@ -118,15 +119,15 @@
       "b70.data.unityweb.part001",
       "b70.data.unityweb.part002"
     ],
-    "bytes": 54829683
+    "bytes": 54830475
   },
   "code": {
     "file": "b70.wasm.unityweb",
-    "bytes": 8353010
+    "bytes": 8352093
   },
   "framework": {
     "file": "b70.framework.js.unityweb",
-    "bytes": 81016
+    "bytes": 81021
   },
   "loader": {
     "file": "b70.loader.js",
@@ -138,7 +139,7 @@
       // this page; this stamps the same root onto our own URL so the C# level streamer
       // (which resolves bundle URLs against Application.absoluteURL, ignoring <base>)
       // fetches LevelBundles from the CDN too instead of from wherever the page is hosted.
-      var CDN_BASE = "";
+      var CDN_BASE = document.querySelector('base').href.replace(/\/$/, '');
       if (CDN_BASE) {
         var u = new URL(window.location.href);
         if (u.searchParams.get("cdn") !== CDN_BASE) {

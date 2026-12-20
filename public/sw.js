@@ -81,7 +81,7 @@ var spoofrestored = new Promise(function (resolve) {
 // page is a week old never sees the fix that was deployed since. A new
 // version is a new cache key and a new HTTP cache entry, so the first visit
 // after a change always gets the current page.
-var GAMEPAGE_VERSION = "10";
+var GAMEPAGE_VERSION = "11";
 var GAMEPAGE_CACHE = "aetheris-gamepages-v" + GAMEPAGE_VERSION;
 // A handful of games is plenty; the cache is dropped when it grows past this.
 var GAMEPAGE_MAX_ENTRIES = 16;
@@ -116,12 +116,7 @@ function gamepageresponse(request) {
           if (response && response.ok) storegamepage(cache, target, response, true);
           return response;
         })
-        .catch(function () {
-          return new Response("", {
-            status: 503,
-            statusText: "Game unavailable",
-          });
-        });
+        .catch(function () { return proxynavigationerror(503); });
     });
   });
 }
@@ -644,10 +639,12 @@ var recoveryhtml =
   "  <h1>fixing stuff...</h1>" +
   "  <p>clearing your cache, won't take long.</p>" +
   "</div>" +
-  '<script src="/js/cache-reset.js?v=20261219.1"><\/script>' +
+  '<script src="/js/cache-reset.js?v=20261220.1"><\/script>' +
   "<script>" +
-  'AetherisCache.reset().then(function(){ window.location.replace("/"); })' +
-  '.catch(function(e){ document.querySelector("h1").textContent="Reset incomplete"; document.querySelector("p").textContent=e.message; });' +
+  'function failed(e){ document.querySelector(".spinner").hidden=true; document.querySelector("h1").textContent="Reset incomplete"; document.querySelector("p").textContent=e.message; }' +
+  'if(window!==window.top) failed(new Error("Open recovery in its own tab."));' +
+  'else if(!window.AetherisCache) failed(new Error("The recovery script could not load. Check your connection and reload this page."));' +
+  'else AetherisCache.reset().then(function(){ window.location.replace("/"); }).catch(failed);' +
   "<\/script>" +
   "</body>" +
   "</html>";
@@ -1202,6 +1199,20 @@ function proxynavigationerror(status) {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      "Cross-Origin-Embedder-Policy": "require-corp",
+    },
+  });
+}
+
+function proxyunavailable(request) {
+  if (request.mode === "navigate" || request.destination === "iframe" || request.destination === "frame")
+    return proxynavigationerror(503);
+  return new Response("Proxy unavailable", {
+    status: 503,
+    statusText: "Proxy unavailable",
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
     },
   });
 }
@@ -1222,7 +1233,7 @@ async function surfacerouteerror(response, request) {
         request.method,
         request.url.slice(0, 200),
       );
-      return response;
+      return request.mode === "navigate" ? proxynavigationerror(response.status) : response;
     }
 
     console.error(
@@ -1615,8 +1626,8 @@ self.addEventListener("fetch", function (event) {
   var url = event.request.url;
   var proxied = isproxiedurl(url);
 
-  // recovery page: own origin and exact paths only
-  if (!proxied && url.indexOf("/recover") !== -1) {
+  // Only an explicit recovery navigation may clear the site's caches.
+  if (!proxied && url.indexOf("recover") !== -1) {
     var recoverparsed = null;
     try {
       recoverparsed = new URL(url);
@@ -1629,6 +1640,10 @@ self.addEventListener("fetch", function (event) {
         recoverpath === "/recover.html" ||
         recoverpath === "/sw-recover")
     ) {
+      if (event.request.destination === "iframe" || event.request.destination === "frame") {
+        event.respondWith(proxynavigationerror(503));
+        return;
+      }
       event.respondWith(
         new Response(recoveryhtml, {
           status: 200,
@@ -1680,12 +1695,7 @@ self.addEventListener("fetch", function (event) {
         })
         .catch(function () {
           return fetch(event.request).catch(function () {
-            if (event.request.mode === "navigate")
-              return Response.redirect("/recover", 302);
-            return new Response("", {
-              status: 503,
-              statusText: "Game unavailable",
-            });
+            return proxynavigationerror(503);
           });
         }),
     );
@@ -1729,24 +1739,9 @@ self.addEventListener("fetch", function (event) {
   if (shouldbypass(url)) return;
 
   if (!ensurecontrollerloaded()) {
-    if (proxied) {
-      // /~/sj/ only exists as a proxy prefix; the origin would just 404
-      if (event.request.mode === "navigate") {
-        event.respondWith(Response.redirect("/recover", 302));
-      } else {
-        event.respondWith(
-          new Response("", { status: 503, statusText: "Proxy unavailable" }),
-        );
-      }
-      return;
-    }
-    event.respondWith(
-      fetch(event.request).catch(function () {
-        if (event.request.mode === "navigate")
-          return Response.redirect("/recover", 302);
-        return new Response("", { status: 503, statusText: "SW unavailable" });
-      }),
-    );
+    // Only the virtual prefix needs the controller. A failed frame must never
+    // navigate to /recover, which clears caches and unregisters the site worker.
+    if (proxied) event.respondWith(proxyunavailable(event.request));
     return;
   }
 
@@ -1808,18 +1803,7 @@ self.addEventListener("fetch", function (event) {
       })
       .catch(function (err) {
         logfetchfail(event.request, err);
-        if (event.request.mode === "navigate")
-          return Response.redirect("/recover", 302);
-        // not fetch(event.request): the origin would return 404.html, which
-        // callers then fail to parse as JSON
-        return new Response("Proxy unavailable", {
-          status: 503,
-          statusText: "Proxy unavailable",
-          headers: {
-            "Content-Type": "text/plain; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        });
+        return proxyunavailable(event.request);
       }),
   );
 });

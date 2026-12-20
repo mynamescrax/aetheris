@@ -71,7 +71,7 @@ function bootstrap() {
         ready: Promise.resolve({ active: worker }),
       },
     },
-    document: { addEventListener() {} },
+    document: new EventTarget(),
     location: {
       protocol: "https:",
       host: "example.com",
@@ -85,6 +85,7 @@ function bootstrap() {
       },
     },
     console: { warn() {} },
+    AbortController,
     URL,
     setTimeout,
     clearTimeout,
@@ -118,6 +119,88 @@ function bootstrap() {
   return context;
 }
 
+test("worker replacement rebinds the pinned controller during startup and in live frames", async (t) => {
+  const c = bootstrap();
+  const bundle = (name) => fs.readFileSync(new URL(
+    `../node_modules/@mercuryworkshop/scramjet-controller/dist/controller.${name}.js`, import.meta.url,
+  ), "utf8");
+  const bindings = [];
+  function worker(name) {
+    const messages = [];
+    const scope = {
+      URL, setTimeout() {},
+      addEventListener(type, fn) { if (type === "message") messages.push(fn); },
+    };
+    vm.runInNewContext(bundle("sw"), scope);
+    return {
+      postMessage(data, ports) {
+        bindings.push([name, data.$controller$init.prefix]);
+        t.after(() => ports[0].close());
+        for (const notify of messages) notify({ data, ports });
+      },
+      shouldRoute: scope.$scramjetController.shouldRoute,
+    };
+  }
+  const first = worker("first");
+  const sw = Object.assign(new EventTarget(), {
+    controller: null, register: async () => new EventTarget(), ready: Promise.resolve({ active: first }),
+  });
+  c.navigator.serviceWorker = sw;
+  const wasm = deferred();
+  const notices = [];
+  c.window.parent = { dispatchEvent(e) { notices.push(e.type); } };
+  c.window.dispatchEvent = () => {};
+  c.console.error = () => {};
+  Object.assign(c, {
+    Event, EventTarget, MessageChannel, Response, WebSocket: {}, BroadcastChannel: EventTarget,
+    fetch: () => wasm.promise, setInterval() {},
+    setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+    $scramjet: {
+      defaultConfig: { flags: {} }, versionInfo: { version: "2.0.67-alpha.2" },
+      Plugin: class {}, CookieJar: class {}, setWasm() {},
+    },
+  });
+  vm.runInNewContext(bundle("api"), c);
+  vm.runInNewContext(fs.readFileSync(new URL("../public/register-sw.js", import.meta.url), "utf8"), c);
+  let closed = 0;
+  c.window.internals.setFactory(async () => ({
+    name: "libcurl", transport: { async request() {}, close() { closed++; } },
+  }));
+  function replace(next) {
+    sw.controller = next;
+    sw.dispatchEvent(new Event("controllerchange"));
+  }
+  replace(first);
+  assert.deepEqual(notices, [], "first activation is silent");
+  const api = c.window.aetherisProxy;
+  const pending = api.getController();
+  await new Promise(setImmediate);
+  assert.equal(bindings.length, 1);
+  replace(worker("during wait"));
+  wasm.resolve(new Response("fixture"));
+  const controller = await pending;
+  const prefix = controller.prefix;
+  assert.equal(controller.serviceWorkerController, sw.controller);
+  const frame = { element: { isConnected: true } };
+  controller.frames.push(frame);
+  controller.guardServiceWorkerRevive = false;
+  const next = worker("live");
+  replace(next);
+  replace(next);
+  sw.dispatchEvent(new MessageEvent("message", { data: { $controller$swrevive: {} } }));
+  assert.deepEqual(bindings, [["first", prefix], ["during wait", prefix], ["live", prefix]]);
+  assert.deepEqual(notices, ["aetheris-update-ready", "aetheris-update-ready"]);
+  assert.equal(next.shouldRoute({ request: { url: "https://example.com" + prefix + "f/page" } }), true);
+  assert.equal(api.getController(), pending);
+  assert.equal(controller.frames[0], frame);
+  assert.equal(closed, 0);
+  api.reset();
+  controller.guardServiceWorkerRevive = false;
+  sw.dispatchEvent(new MessageEvent("message", { data: { $controller$swrevive: {} } }));
+  assert.equal(bindings.length, 3, "a retired controller cannot re-register");
+  assert.equal(closed, 1);
+});
+
 test("a hung transport download falls back without waiting for the network", async () => {
   const c = bootstrap();
   const urls = [];
@@ -136,6 +219,39 @@ test("a hung transport download falls back without waiting for the network", asy
   assert.match(urls[0], /^\/v\/t2\/index\.js\?v=/);
   assert.match(urls[1], /^\/v\/t1\/index\.js\?v=/);
   assert.equal(timers.size, 0);
+});
+
+test("auxiliary download and initialization share a budget within the player's blank-frame deadline", async () => {
+  for (const stall of ["download", "init"]) {
+    const c = bootstrap();
+    const main = { request: async () => "active" };
+    c.window.internals.setFactory(async () => ({ name: "epoxy", transport: main }));
+    await c.window.aetherisProxy.getController();
+    const mod = deferred();
+    const timers = new Map();
+    let now = 0, imports = 0, closed = 0;
+    c.Date = { now: () => now };
+    c.setTimeout = (fn, ms) => { timers.set(fn, now + ms); return fn; };
+    c.clearTimeout = fn => timers.delete(fn);
+    c.mockImport = () => { imports++; return mod.promise; };
+    const request = () => main.request(new URL("https://www.youtube.com/"), "GET", null, []);
+    const pending = [request(), request()];
+    const deadline = [...timers.values()][0];
+    assert.ok(deadline > 0 && deadline < 15000);
+    if (stall === "init") {
+      now = deadline - 100;
+      mod.resolve({ default: class { init() { return new Promise(() => {}); } close() { closed++; } } });
+      await new Promise(setImmediate);
+    }
+    assert.deepEqual([...timers.values()], [deadline]);
+    now = deadline;
+    timers.keys().next().value();
+    assert.deepEqual(await Promise.all(pending), ["active", "active"]);
+    assert.equal(await request(), "active");
+    assert.equal(imports, 1);
+    assert.equal(closed, stall === "init" ? 1 : 0);
+    assert.equal(timers.size, 0);
+  }
 });
 
 test("local game assets use visitor CORS access and retain the proxy fallback", async () => {
@@ -294,6 +410,69 @@ test("creating another frame releases controller references to removed game ifra
   assert.equal(controller.frames.includes(first), false);
   assert.equal(controller.frames.includes(next), true);
   assert.equal(controller.frames.length, 2);
+});
+
+test("only local game documents wait for saves; blocked, late and quota failures are retryable", async () => {
+  const c = bootstrap();
+  const opens = [];
+  c.window.indexedDB = { open() { const req = {}; opens.push(req); return req; } };
+  c.$scramjet.Tap = { tap: (hook, fn) => hook.push(fn) };
+  c.$scramjetController.Controller = class {
+    async wait() {}
+    createFrame(element) {
+      return { element, go() {}, hooks: { fetch: { request: [] }, init: { pre: [], post: [] } } };
+    }
+  };
+  c.window.internals.setFactory(async () => ({ name: "libcurl", transport: {} }));
+  const api = c.window.aetherisProxy;
+  const backend = await api.getController();
+  const frame = backend.createFrame({ isConnected: true });
+  const timers = new Map();
+  c.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+  c.clearTimeout = fn => timers.delete(fn);
+  c.fetch = async () => new Response("local");
+  const game = "https://example.com/assets/games/test.html";
+  function request(url, destination = "iframe") {
+    const ctx = { request: { method: "GET" }, parsed: { url: new URL(url), destination } };
+    return Promise.all(frame.hooks.fetch.request.map(fn => fn(ctx, {})));
+  }
+  api.go(frame, "https://remote.example/");
+  await request("https://remote.example/assets/games/test.html");
+  await request(game);
+  api.go(frame, game);
+  await request(game, "script");
+  await request("https://example.com/api/accounts/me");
+  assert.equal(opens.length, 0);
+  assert.equal(frame.hooks.init.post.length, 0);
+
+  const pending = assert.rejects(request(game), /timed out/);
+  const [[expire, delay]] = timers;
+  assert.ok(delay > 0 && delay < 15000);
+  expire();
+  await pending;
+  let closed = 0;
+  opens[0].result = { close() { closed++; } };
+  opens[0].onsuccess();
+  assert.equal(closed, 1);
+  const blocked = assert.rejects(request(game), /in use/);
+  opens[1].onblocked();
+  await blocked;
+  assert.equal(await api.getController(), backend);
+
+  delete c.window.indexedDB;
+  c.window.localStorage = {
+    "example.com@score": "saved",
+    getItem(key) { return this[key] ?? null; },
+    setItem() { throw new Error("QuotaExceededError"); },
+  };
+  await assert.rejects(request(game), /QuotaExceededError/);
+  assert.equal(c.window.localStorage["example.com@score"], "saved");
+  assert.equal(frame.hooks.init.post.length, 0);
+  c.window.localStorage.setItem = function (key, value) { this[key] = value; };
+  await Promise.all([request(game), request(game)]);
+  assert.equal(c.window.localStorage.score, "saved");
+  assert.equal(frame.hooks.init.post.length, 1, "concurrent documents share preparation");
+  assert.equal(timers.size, 0);
 });
 
 test("local games reopen legacy saves and keep proxy-only database names", () => {
@@ -549,6 +728,63 @@ test("a failed replacement startup does not permanently disable TLS recovery", a
   await assert.rejects(transport.request(url, "GET", null, []), /offline/);
   assert.equal(await transport.request(url, "GET", null, []), "asset");
   assert.equal(starts, 2);
+});
+
+test("a reset permits one fresh TLS fallback for the same site", async () => {
+  const c = bootstrap();
+  const api = c.window.aetherisProxy;
+  const site = new URL("https://site.example/");
+  let starts = 0;
+  c.window.internals.setFactory(async () => {
+    starts++;
+    return { name: "epoxy", transport: { request: async () => "ok" } };
+  });
+  for (let i = 0; i < 2; i++) {
+    const transport = { async request() { throw new Error("TLS rejected"); } };
+    c.window.internals.setActive(transport);
+    c.window.internals.install({ setTransport() {} }, transport, "wss://example.com/rt/", "libcurl");
+    assert.equal(await transport.request(site, "GET", null, []), "ok");
+    api.reset();
+  }
+  assert.equal(starts, 2);
+});
+
+test("resuming a live frame closes stale transports only after two failed probes", async () => {
+  const c = bootstrap();
+  let now = 1000, closed = 0, extraClosed = 0;
+  const results = [false, true, false, false];
+  c.Date = { now: () => now };
+  c.AbortSignal = { timeout: () => ({}) };
+  const main = {
+    async request() { if (!results.shift()) throw new Error("connection lost"); },
+    close() { closed++; },
+  };
+  c.mockImport = async () => ({ default: class {
+    async init() {}
+    async request() { return "video"; }
+    close() { extraClosed++; }
+  } });
+  c.$scramjetController.Controller.prototype.createFrame = element => ({ element });
+  c.window.internals.setFactory(async () => ({ transport: main, name: "epoxy" }));
+  const api = c.window.aetherisProxy;
+  const backend = await api.getController();
+  backend.createFrame({ isConnected: true });
+  assert.equal(await main.request(new URL("https://www.youtube.com/"), "GET", null, []), "video");
+  async function resume() {
+    c.document.visibilityState = "hidden";
+    c.document.dispatchEvent(new Event("visibilitychange"));
+    now += 61000;
+    c.document.visibilityState = "visible";
+    c.document.dispatchEvent(new Event("visibilitychange"));
+    await new Promise(setImmediate);
+  }
+  await resume();
+  assert.equal(await api.getController(), backend);
+  assert.deepEqual([closed, extraClosed], [0, 0]);
+  await resume();
+  assert.equal(c.window.internals.active(), null);
+  assert.deepEqual([closed, extraClosed], [1, 1]);
+  assert.equal(results.length, 0);
 });
 
 test("a transport ignoring abort signals cannot hang the resume probe", async () => {

@@ -9,7 +9,7 @@
       type="image/png"
     />
     <title>Aetheris recovery</title>
-    <script src="./js/cache-reset.js?v=20261219.1"></script>
+    <script src="./js/cache-reset.js?v=20261220.1"></script>
     <style>
       * {
         box-sizing: border-box;
@@ -87,7 +87,8 @@
       <p id="subtext">
         Clearing proxy caches. Your game saves and favorites will be kept.
       </p>
-      <p class="error-msg" id="errormsg"></p>
+      <p class="error-msg" id="errormsg" role="alert"></p>
+      <a id="retry" hidden href="/recover" style="color:inherit">Retry recovery</a>
     </div>
 
     <script>
@@ -107,6 +108,8 @@
         }
 
         function fail(err) {
+          document.getElementById("spinner").hidden = true;
+          document.getElementById("retry").hidden = false;
           heading.textContent = "something went wrong";
           subtext.textContent =
             "Close other Aetheris tabs, then reload this page. Do not clear all browser data unless you have backed up your saves.";
@@ -115,11 +118,19 @@
           console.error("[recover] failed:", err);
         }
 
+        if (window !== window.top) {
+          fail("Open recovery in its own tab.");
+          return;
+        }
         if (!navigator.serviceWorker) {
           window.location.replace("/");
           return;
         }
 
+        if (!window.AetherisCache) {
+          fail("The recovery script could not load. Check your connection and retry.");
+          return;
+        }
         AetherisCache.reset().then(done).catch(fail);
       })();
     </script>

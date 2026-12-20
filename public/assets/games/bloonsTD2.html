@@ -112,21 +112,19 @@
     window.addEventListener("resize", resizeGame);
     window.addEventListener("DOMContentLoaded", () => {
       resizeGame();
-      const ruffle = window.RufflePlayer?.newest() || window.RufflePlayer?.createPlayer();
+      const ruffle = window.RufflePlayer?.newest?.();
       if (ruffle && container) {
         const player = ruffle.createPlayer();
         player.style.width = "100%";
         player.style.height = "100%";
         player.style.background = "black";
         container.appendChild(player);
-        player.load("$1");
+        player.load("https://cdn.jsdelivr.net/gh/vjspranav/FlashGames@c4afbfe9dd12f23ef93e19d7f3d298105448f349/games/Bloons_Tower_Defense_2.swf");
       } else {
         container.textContent = "Ruffle failed to load."; 
       }
     });
   </script>
-    <param name="movie" value="https://cdn.jsdelivr.net/gh/vjspranav/FlashGames@c4afbfe9dd12f23ef93e19d7f3d298105448f349/games/Bloons_Tower_Defense_2.swf">
-    <embed src="https://cdn.jsdelivr.net/gh/vjspranav/FlashGames@c4afbfe9dd12f23ef93e19d7f3d298105448f349/games/Bloons_Tower_Defense_2.swf" width="100%" height="100%">
 </body>
 </html>
 ]]></Content>

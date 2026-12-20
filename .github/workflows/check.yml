@@ -29,14 +29,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: python -m pip install playwright==1.59.0
-      - run: python -m playwright install --with-deps chromium
+      - run: python -m playwright install --with-deps chromium webkit
       - run: python tests/browser/save_cleanup.py
       - run: python tests/browser/save_merge.py
       - run: python tests/browser/ui_recovery.py
+      - run: python tests/browser/proxy_recovery.py
   wisp-live:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

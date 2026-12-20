@@ -829,14 +829,17 @@
 
   // Focus moving into the iframe means the user clicked the player.
   window.addEventListener("blur", function () {
+    var current = attempt;
+    if (!current) return;
     setTimeout(function () {
       if (
+        attempt === current &&
+        !current.failed &&
         document.activeElement === player &&
-        attempt &&
-        !attempt.playing &&
-        !attempt.interacted
+        !current.playing &&
+        !current.interacted
       ) {
-        attempt.interacted = true;
+        current.interacted = true;
         armWatchdog(INTERACTION_MS, "startup-stall");
       }
     }, 0);
@@ -862,7 +865,7 @@
       roundPlayed = false;
     }
     triedSources[index] = true;
-    var current = (attempt = {
+    var current = {
       index: index,
       kind: currentItem.type,
       id: currentItem.id,
@@ -875,7 +878,7 @@
       playing: false,
       armed: false,
       interacted: false,
-    });
+    };
     playerStatus.textContent = "Loading " + provider.name + "…";
     playerStatus.classList.remove("hidden");
     if (auto !== true) hint.textContent = "";
@@ -891,19 +894,29 @@
       auto === true ? "(auto)" : "",
     );
     attemptBeacon(auto === true ? "autoplay" : "play", current, urlHost(url));
-    // Tag only the outer watch-page navigation so the relay can turn a blocked
-    // or missing page into an immediate, attempt-scoped error message.
-    player.onload = function () {
-      if (attempt !== current) return;
+    // Navigating in place reuses contentWindow, so queued playback messages
+    // from the old page would look like they came from this attempt.
+    var frame = player.cloneNode(false);
+    frame.onload = function () {
+      if (attempt !== current || current.failed) return;
       playerStatus.classList.add("hidden");
-      dbg("player frame loaded:", urlHost(player.src));
+      dbg("player frame loaded:", urlHost(frame.src));
       attemptBeacon("loaded", current);
     };
-    player.src =
+    // Tag only the outer watch-page navigation so the relay can turn a blocked
+    // or missing page into an immediate, attempt-scoped error message.
+    frame.src =
       url +
       (url.indexOf("?") >= 0 ? "&" : "?") +
       "attempt=" +
       encodeURIComponent(current.aid);
+    // Restoring focus can fire blur. Start tracking clicks after the transfer.
+    var restoreFocus = document.activeElement === player;
+    attempt = null;
+    player.replaceWith(frame);
+    player = frame;
+    if (restoreFocus) player.focus();
+    attempt = current;
     armWatchdog(WATCHDOG_MS);
   }
 

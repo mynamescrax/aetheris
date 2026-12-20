@@ -30,11 +30,40 @@ test("the site block sends baseline security headers", () => {
   assert.match(caddyfile, /X-Frame-Options "SAMEORIGIN"/);
 });
 
-test("the TikTok vhost delegates only to the guarded app and permits cross-origin framing", () => {
-  const block = caddyfile.slice(caddyfile.indexOf("@tiktokrelay"), caddyfile.indexOf("# Movie relay origin"));
-  assert.match(block, /host t\.aetheris\.win/);
-  assert.match(block, /header -X-Frame-Options/);
-  assert.match(block, /header_up X-Aetheris-Relay tiktok/);
+test("the multiplayer SDKs only map to routes served on both site origins", () => {
+  const shared = caddyfile.split("(game_routes) {")[1].split("\n}")[0];
+  const routes = new Set(Array.from(shared.matchAll(/import (?:files|region|root)_proxy (\S+)/g), m => m[1]));
+  for (const origin of ["https:// {", "http://144.91.64.65 {"])
+    assert.match(caddyfile.split(origin)[1].split("\n}")[0], /import game_routes/);
+  for (const game of ["2v2io", "veckio", "growdenio", "luckyblocksio", "stealnowio", "tsunamisio"]) {
+    const sdk = readFileSync(new URL(`../public/assets/games/${game}/sdk.js`, import.meta.url), "utf8");
+    const mappings = [...sdk.matchAll(/['"](\/(?:proxy|tsunamis)\/[\w/-]+)['"]/g)];
+    assert.ok(mappings.length > 0, game);
+    for (const [, path] of mappings) {
+      if (path.endsWith("/")) continue;
+      assert.ok([...routes].some(prefix => path === prefix || path.startsWith(prefix + "/")), `${game}: ${path}`);
+    }
+  }
+});
+
+test("game catalog repairs retain the correct editions and the pinned split build", () => {
+  const read = name => readFileSync(new URL("../public/assets/" + name, import.meta.url), "utf8");
+  const entries = JSON.parse(read("data/aetheris.json"));
+  const path = id => entries.find(g => g.id === id).html;
+  const speed = JSON.parse(read("data/gnmath.json")).find(g => g.name === "Speed Stars");
+  assert.equal(path("speedstars"), speed.url.replace("{HTML_URL}", "https://gn-math.github.io/html"));
+  assert.equal(path("candybox1"), "https://candybox2.github.io/candybox/");
+  assert.match(read(path("candybox2").slice(7)), /<title>Candy Box 2<\/title>/);
+  assert.match(read(path("candybox2").slice(7)), /<base href="https:\/\/candybox2\.github\.io\/">/);
+  const deepSpace = read("games/wasm-tmfds.html");
+  assert.match(deepSpace, /<base href="https:\/\/cdn\.jsdelivr\.net\/gh\/dashiellbenton\/ports@[0-9a-f]{40}\/tmfds\/"/);
+  const manifest = JSON.parse(deepSpace.match(/var MANIFEST = (\{[\s\S]*?\n\});/)[1]);
+  assert.equal(manifest.data.parts.length, 3);
+  assert.equal(manifest.data.bytes, 19000000 * 2 + 16830475);
+});
+
+test("TikTok runs same-origin without a dedicated subdomain vhost", () => {
+  assert.doesNotMatch(caddyfile, /t\.aetheris\.win|@tiktokrelay/);
 });
 
 test("wisp stream limits keep the per-host option disabled", () => {

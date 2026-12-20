@@ -21,6 +21,8 @@ import vm from "node:vm";
 const root = fileURLToPath(new URL("../", import.meta.url));
 let child, base, runtime, provider, alice, bob, legacyToken;
 let metadataRequests = 0;
+let modelFailure = false;
+const heldChats = [];
 const device = () => randomBytes(32).toString("hex");
 const headers = (token) => ({
   "Content-Type": "application/json",
@@ -54,6 +56,7 @@ before(async () => {
       })), 25);
     }
     if (req.url === "/v1/models") {
+      if (modelFailure) return res.writeHead(200, { "content-type": "text/html" }).end("maintenance");
       res.setHeader("content-type", "application/json");
       return res.end(
         JSON.stringify({ data: [{ id: "fixture-custom" }, { id: "gpt-6-luna" }, { id: "ask-gpt-6-luna" }, { id: "test-image" }] }),
@@ -79,6 +82,11 @@ before(async () => {
         );
       }
       if (req.url === "/v1/chat/completions") {
+        if (body.includes("hold-chat-fixture")) {
+          heldChats.push(res);
+          if (heldChats.length === 3) provider.emit("chatSlotsFull");
+          return;
+        }
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.end(
           'data: {"choices":[{"delta":{"content":"Local stream works"}}]}\n\ndata: [DONE]\n\n',
@@ -319,7 +327,11 @@ test("the shell requires a valid shop visit, a challenge response, and a 200 ms 
   assert.equal(worker.status, 200);
   assert.equal(worker.headers.get("service-worker-allowed"), "/");
   assert.equal(worker.headers.get("cache-control"), "no-store");
-  assert.equal((await fetch(base + "/links.html", { redirect: "manual" })).status, 302);
+  for (const page of ["links", "settings"]) {
+    const entry = await fetch(`${base}/${page}.html`, { redirect: "manual" });
+    assert.equal(entry.status, 302);
+    assert.equal(entry.headers.get("location"), "/#" + page);
+  }
   assert.equal((await fetch(base + "/links.html", { headers: { "sec-fetch-site": "same-origin" } })).status, 200);
 
   const shop = await fetch(base + "/");
@@ -348,6 +360,10 @@ test("the shell requires a valid shop visit, a challenge response, and a 200 ms 
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal((await fetch(shell, { headers: { cookie } })).status, 403);
   assert.equal((await fetch(shell, { headers: { cookie, "x-catalog-token": proof } })).status, 403);
+  const legacy = { cookie, "x-catalog-token": proof, referer: base + "/" };
+  assert.equal((await fetch(shell, { headers: legacy })).status, 200);
+  assert.equal((await fetch(shell, { headers: { ...legacy, "sec-fetch-site": "cross-site" } })).status, 403);
+  assert.equal((await fetch(shell, { headers: { ...legacy, referer: "https://example.test/" } })).status, 403);
   assert.equal((await fetch(shell, { headers: { ...request, "x-catalog-token": "0".repeat(64) } })).status, 403);
   const allowed = await fetch(shell, { headers: request });
   assert.equal(allowed.status, 200);
@@ -393,6 +409,12 @@ test("the Bunny origin can serve the challenge without forwarding cookies or pro
   assert.equal(shell.headers["cache-control"], "no-store");
   assert.match(shell.html, /id="mainframe"/);
   assert.equal((await edgeGet("/catalog/view")).status, 403);
+  for (const path of ["/js/site-core.js?v=2", "/v/t1/index.js?v=2", "/api/tmdb/search/test?query=fixture"]) {
+    const response = await edgeGet(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers["cache-control"], /private|no-store/, path);
+    assert.equal(response.headers["cdn-cache-control"], "no-store", path);
+  }
 });
 
 test("password recovery requires the code and answer, consumes the code, and revokes sessions", async () => {
@@ -646,6 +668,12 @@ test("AI login option, model defaults, and streaming work with a local provider 
     body: JSON.stringify({ messages: [{ role: "user", content: "test" }] }),
   });
   assert.equal(res.status, 401);
+  modelFailure = true;
+  try {
+    assert.equal((await api("/api/ai/models", { headers: headers(alice.data.token) })).status, 502);
+  } finally {
+    modelFailure = false;
+  }
   res = await api("/api/ai/models", { headers: headers(alice.data.token) });
   assert.equal(res.data.default_model, "fixture-custom");
   assert.deepEqual(res.data.data.map(({ id }) => id), ["fixture-custom", "gpt-6-luna"]);
@@ -683,6 +711,27 @@ test("AI login option, model defaults, and streaming work with a local provider 
     }),
   });
   assert.equal(oversized.status, 413);
+});
+
+test("AI busy responses do not consume the shared generation allowance", { timeout: 10000 }, async () => {
+  const ask = content => api("/api/ai/chat", {
+    method: "POST", headers: { ...headers(alice.data.token), "X-Forwarded-For": "198.51.100.215" },
+    body: JSON.stringify({ model: "fixture-custom", messages: [{ role: "user", content }] }),
+  });
+  const full = new Promise(resolve => provider.once("chatSlotsFull", resolve));
+  const running = Promise.all(Array.from({ length: 3 }, () => ask("hold-chat-fixture")));
+  try {
+    await full;
+    for (let i = 0; i < 28; i++) {
+      const busy = await ask("busy");
+      assert.equal(busy.status, 429);
+      assert.equal(busy.headers.get("retry-after"), "1");
+    }
+  } finally {
+    for (const held of heldChats.splice(0)) held.end("{}");
+    await running;
+  }
+  assert.equal((await ask("recovered")).status, 200);
 });
 
 test("a malformed WebSocket upstream cannot crash the server", async () => {
@@ -726,6 +775,13 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
   const coretext = await core.text();
   assert.ok(coretext.startsWith(prefix));
   assert.match(coretext, /BroadcastChannel/);
+  class LegacyURL extends URL {}
+  Object.defineProperty(LegacyURL, "canParse", { value: undefined, configurable: true });
+  vm.runInNewContext(coretext.split("\n", 1)[0], { URL: LegacyURL });
+  assert.equal(LegacyURL.canParse("https://fixture.test/x"), true);
+  assert.equal(LegacyURL.canParse("/x", "https://fixture.test/"), true);
+  assert.equal(LegacyURL.canParse("/x"), false);
+  assert.equal(LegacyURL.canParse("https://["), false);
   const startHook = coretext.indexOf('e.Proxy(["Node.prototype.appendChild"');
   const endHook = coretext.indexOf("});let w=", startHook);
   assert.ok(startHook > 0 && endHook > startHook);
@@ -1154,6 +1210,28 @@ test("wisp rejects cross-origin WebSocket upgrades and accepts same-origin ones"
   assert.equal((await api("/online-count")).status, 200);
 });
 
+test("a mirror WebSocket upgrade must match the visitor-facing CDN host", async () => {
+  const host = "even-vista.b-cdn.net";
+  const upgrade = (origin, mirror = host, delivery = "bunny") => new Promise((resolve, reject) => {
+    const socket = new WebSocket(base.replace("http:", "ws:") + "/rt/", {
+      headers: { host: "144.91.64.65", "x-aetheris-delivery": delivery, ...(mirror ? { "cdn-host": mirror } : {}), origin },
+      handshakeTimeout: 3000,
+    });
+    socket.on("error", reject);
+    socket.on("open", () => { socket.close(); resolve(101); });
+    socket.on("unexpected-response", (_, res) => { res.resume(); resolve(res.statusCode); socket.terminate(); });
+  });
+  assert.equal(await upgrade(`https://${host}`), 101);
+  // Fresh BYOD / b-cdn.net pull zones work without a hardcoded host allowlist.
+  assert.equal(await upgrade("https://fresh-byod.b-cdn.net", "fresh-byod.b-cdn.net"), 101);
+  assert.equal(await upgrade("https://east-nexus.b-cdn.net"), 403);
+  assert.equal(await upgrade("https://evil.example", host), 403);
+  assert.equal(await upgrade(`https://${host}`, ""), 403);
+  assert.equal(await upgrade("https://144.91.64.65", "144.91.64.65"), 403);
+  assert.equal(await upgrade(`https://${host}`, host, ""), 403);
+  assert.equal(await upgrade(`http://${host}`), 403);
+});
+
 test("the online counter caps SSE connections per IP", async () => {
   const open = () =>
     new Promise((resolve, reject) => {
@@ -1540,6 +1618,9 @@ test("stamped css/js are cached for a year, everything else briefly", async () =
   const [status, missing] = await cache("/js/no-such-file.js?v=1");
   assert.equal(status, 404);
   assert.notEqual(missing, year);
+  for (const path of ["/v/r/no-file.js?v=1", "/assets/games/no-file.html", "/assets/games/Build/no-file.wasm.br"]) {
+    assert.deepEqual(await cache(path), [404, "no-store"], path);
+  }
 });
 
 test("async account writes preserve sessions while DMs and authentication run concurrently", { timeout: 10000 }, async () => {

@@ -49,6 +49,9 @@ test("Plague Inc retries an unavailable part and reports a missing part by name"
   assert.deepEqual([...await context.fetchPart("https://cdn.example/engine.part01")], [7]);
   assert.equal(context.loaded, 1);
   await assert.rejects(context.fetchPart("https://cdn.example/game.part02"), /game\.part02 \(HTTP 404\)/);
+  responses.push({ ok: true, arrayBuffer: async () => { throw new Error("Connection dropped"); } }, new Response(Uint8Array.of(9)));
+  assert.deepEqual([...await context.fetchPart("https://cdn.example/game.part03")], [9]);
+  assert.equal(context.loaded, 2, "only completed bodies advance progress");
 });
 
 test("A Date with Death retries interrupted downloads without accepting error pages", async () => {
@@ -84,6 +87,9 @@ test("Amanda assembles asset parts in order and rejects failed downloads", async
       if (part === "a" && calls.filter(value => value === part).length === 1) {
         return new Response(null, { status: 503 });
       }
+      if (part === "b" && calls.filter(value => value === part).length === 1) {
+        return { ok: true, arrayBuffer: async () => { throw new Error("Connection dropped"); } };
+      }
       return new Response(part);
     },
   };
@@ -91,7 +97,8 @@ test("Amanda assembles asset parts in order and rejects failed downloads", async
   const url = await context.mergeFiles(["a", "b", "c", "d", "e"]);
   try {
     assert.equal(await (await fetch(url)).text(), "abcde");
-    assert.ok(calls.lastIndexOf("a") < calls.indexOf("e"));
+  assert.ok(calls.lastIndexOf("a") < calls.indexOf("e"));
+  assert.equal(calls.filter(part => part === "b").length, 2);
   } finally {
     URL.revokeObjectURL(url);
   }

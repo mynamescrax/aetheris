@@ -19,10 +19,10 @@
 
     <script src="./js/theme.js?v=20261101.1"></script>
 
-    <script src="/v/c/core.js?v=20261219.1" defer></script>
-    <script src="/v/r/api.js?v=20261219.1" defer></script>
-    <script src="/js/scramjet-init.js?v=20261219.1"></script>
-    <script src="register-sw.js?v=20261219.1" defer></script>
+    <script src="/v/c/core.js?v=20261220.1" defer></script>
+    <script src="/v/r/api.js?v=20261220.1" defer></script>
+    <script src="/js/scramjet-init.js?v=20261220.1"></script>
+    <script src="register-sw.js?v=20261220.1"></script>
     <script defer src="./js/preload.js?v=20261122.1"></script>
 
     <script src="./js/open-about-blank.js?v=20261117.2"></script>
@@ -438,8 +438,12 @@
           try {
             var href = el.contentWindow && el.contentWindow.location.href;
             var prefix = new URL(currentframe.prefix, location.href).href;
-            if (href && href.indexOf(prefix) === 0)
-              return backend.config.codec.decode(href.slice(prefix.length));
+            if (href && href.indexOf(prefix) === 0) {
+              // The target's query is encoded in the path; the outer query is proxy metadata.
+              var encoded = new URL(href);
+              encoded.search = "";
+              return backend.config.codec.decode(encoded.href.slice(prefix.length));
+            }
             if (
               href &&
               href !== "about:blank" &&
@@ -464,19 +468,24 @@
         openAboutBlank(url.href, "Aetheris Search");
       }
 
-      function toolbarrefresh() {
+      async function toolbarrefresh() {
         var errorel = document.getElementById("sj-error");
-        if (currentframe && lasturl) {
-          try {
-            currentframe.reload();
-          } catch (err) {
-            console.error("refresh failed:", err);
-            if (errorel)
-              errorel.textContent =
-                "Refresh failed. Check your connection and try again.";
-          }
-        } else if (errorel) {
+        if (!lasturl) {
           errorel.textContent = "Nothing to refresh yet.";
+          return;
+        }
+        if (!currentframe || errorel.textContent) return gourl(lasturl, true);
+        var version = navigationVersion;
+        try {
+          // A confirmed dead transport may have been reset while the tab slept.
+          var active = await window.aetherisProxy.getController();
+          if (version !== navigationVersion) return;
+          if (active !== backend) return gourl(getframeurl(), true);
+          currentframe.reload();
+        } catch (err) {
+          if (version !== navigationVersion) return;
+          console.error("refresh failed:", err);
+          errorel.textContent = "Refresh failed. Check your connection and try again.";
         }
       }
 

@@ -26,22 +26,6 @@
   // it so relative API paths stay signable after client-side route changes.
   var CURRENT = window.__TT_TARGET__ || location.href;
   window.__TT_TARGET__ = CURRENT;
-  // Cross-origin parents cannot inspect our document. Report only the feed's
-  // readiness/failure state; never send session data or signed upstream URLs.
-  if (window.parent !== window) {
-    setInterval(function () {
-      if (document.readyState !== "complete" || !document.body) return;
-      try {
-        var path = new URL(CURRENT).pathname;
-        if (path !== "/" && path !== "/foryou") return;
-        window.parent.postMessage({
-          type: "aetheris:tiktok-status",
-          feedReady: true,
-          feedFailed: !document.querySelector("video") && (document.body.innerText || "").indexOf("Something went wrong") !== -1,
-        }, "*");
-      } catch (_) {}
-    }, 3000);
-  }
   // Must match DEFAULT_NAV_HOST in server.mjs: top-level navigations on this
   // host are masked as same-origin paths (see below).
   var NAV_HOST = "www.tiktok.com";
@@ -97,9 +81,32 @@
         (on ? "" : "; Max-Age=0");
     } catch (e) {}
   }
-  setnavmarker(true);
+  // The marker is shared by tabs. Surviving documents restore it when a peer leaves.
+  var navChannel = null;
+  function shown() {
+    setnavmarker(true);
+    if (navChannel || !window.BroadcastChannel) return;
+    try {
+      navChannel = new window.BroadcastChannel("aetheris:tiktok-nav");
+      navChannel.onmessage = function (event) {
+        if (navChannel && event.data === "pagehide") setnavmarker(true);
+      };
+    } catch (_) {}
+  }
+  shown();
+  window.addEventListener("pageshow", shown);
+  window.addEventListener("focus", function () {
+    setnavmarker(true);
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) setnavmarker(true);
+  });
   window.addEventListener("pagehide", function () {
     setnavmarker(false);
+    if (!navChannel) return;
+    navChannel.postMessage("pagehide");
+    navChannel.close();
+    navChannel = null;
   });
 
   // Server-side Set-Cookie rewriting cannot see cookies written by app JS.
@@ -214,6 +221,8 @@
       // Proxying that again nests the gateway and TikTok answers with its SPA
       // 404 page, so keep it on our origin unchanged.
       var gw = new URL(t, CURRENT);
+      // Keep server-prefixed assets on the masked route after URL normalization.
+      if (t === BASE || (t.indexOf(BASE + "/") === 0 && gw.pathname.indexOf(BASE + "/") === 0)) return raw;
       if (gw.pathname === GATE && gw.searchParams.get("url")) {
         return gw.pathname + gw.search + gw.hash;
       }
@@ -469,13 +478,13 @@
     try {
       if (!node || node.nodeType !== 1) return;
       var tag = node.tagName;
-      if (tag === "SCRIPT" && node.src) node.src = toProxy(node.getAttribute("src"));
-      else if (tag === "LINK" && node.href) node.href = toProxy(node.getAttribute("href"));
-      else if (tag === "IMG" && node.src) node.src = toProxy(node.getAttribute("src"));
-      else if ((tag === "VIDEO" || tag === "AUDIO") && node.src) node.src = toProxy(node.getAttribute("src"));
-      else if (tag === "SOURCE" && node.src) node.src = toProxy(node.getAttribute("src"));
-      else if (tag === "IFRAME" && node.src) node.src = toProxy(node.getAttribute("src"));
-      else if (tag === "A" && node.href) {
+      if (/^(SCRIPT|LINK|IMG|VIDEO|AUDIO|SOURCE|IFRAME)$/.test(tag)) {
+        var attr = tag === "LINK" ? "href" : "src";
+        var value = node.getAttribute(attr);
+        var mapped = toProxy(value);
+        // Reassigning an unchanged src can restart media or reload an iframe.
+        if (mapped !== value) node[attr] = mapped;
+      } else if (tag === "A" && node.href) {
         var h = node.getAttribute("href");
         if (h && /^https?:\/\//i.test(h)) node.href = toProxy(h);
       }
@@ -605,6 +614,7 @@
       var up = toUpstream(el.getAttribute("href"));
       if (!up) return;
       ev.preventDefault();
+      setnavmarker(true);
       var dest = maskedFor(up) || gatewayFor(up);
       var t = el.getAttribute("target");
       if (t === "_blank") window.open(dest, "_blank");
@@ -621,6 +631,7 @@
       if (!f || !f.action) return;
       var up = toUpstream(f.getAttribute("action") || f.action);
       if (!up) return;
+      setnavmarker(true);
       f.action = maskedFor(up) || gatewayFor(up);
     }, true);
   } catch (e) {}

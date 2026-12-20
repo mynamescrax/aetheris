@@ -4043,7 +4043,17 @@
   {
     "id": "candybox1",
     "title": "Candy Box 1",
-    "html": "assets/games/candybox1.html",
+    "html": "https://candybox2.github.io/candybox/",
+    "image": "assets/images/candybox1.webp",
+    "source": "aetheris",
+    "tags": [
+      "Skill"
+    ]
+  },
+  {
+    "id": "candybox2",
+    "title": "Candy Box 2",
+    "html": "assets/games/candybox2.html",
     "image": "assets/images/candybox1.webp",
     "source": "aetheris",
     "tags": [
@@ -6092,7 +6102,7 @@
   {
     "id": "speedstars",
     "title": "Speed Stars",
-    "html": "assets/games/speedstars.html",
+    "html": "https://gn-math.github.io/html/266-fix2.html",
     "image": "assets/images/thumbs/speedstars.webp",
     "source": "aetheris",
     "tags": [
@@ -8336,7 +8346,7 @@
   },
   {
     "id": "wasm-tmfds",
-    "title": "The Message From Deep space",
+    "title": "The Message From Deep Space",
     "html": "assets/games/wasm-tmfds.html",
     "image": "assets/images/wasm-tmfds.webp",
     "source": "aetheris",

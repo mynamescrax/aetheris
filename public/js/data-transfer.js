@@ -2,7 +2,9 @@
   "use strict";
   var busy = false;
   var downloadUrl = null;
-  var SKIP_DBS = new Set(AetherisCache.databaseNames.concat(AetherisCache.downloadDatabaseNames));
+  function skipDatabase(name) {
+    return AetherisCache.databaseNames.includes(name) || AetherisCache.isDownloadDatabase(name);
+  }
   // Raw data budget for a whole backup. Base64 inflates binary by 4/3, so
   // this keeps the file under the 128 MB import limit.
   var MAX_EXPORT_BYTES = 90 * 1024 * 1024;
@@ -306,7 +308,7 @@
         }),
     );
     return Array.from(all).filter(function (name) {
-      return !SKIP_DBS.has(name);
+      return !skipDatabase(name);
     });
   }
 
@@ -590,7 +592,7 @@
       if (Array.isArray(data.indexedDB) || typeof data.indexedDB !== "object")
         throw new Error("Invalid database section.");
       for (var pair of Object.entries(data.indexedDB)) {
-        if (SKIP_DBS.has(pair[0])) continue;
+        if (skipDatabase(pair[0])) continue;
         var raw = pair[1],
           stores = legacy ? raw : raw.stores;
         if (!stores || typeof stores !== "object" || Array.isArray(stores))

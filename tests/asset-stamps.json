@@ -64,16 +64,16 @@
     "hash": "83987814fa30e047"
   },
   "js/ai.js": {
-    "stamp": "20261219.1",
-    "hash": "a99830dbde500db2"
+    "stamp": "20261220.1",
+    "hash": "5b5751732cf02f82"
   },
   "js/apps.js": {
     "stamp": "20261118.1",
     "hash": "ec1db3aaa602ae66"
   },
   "js/cache-reset.js": {
-    "stamp": "20261219.1",
-    "hash": "e3b2f3492f89bb87"
+    "stamp": "20261220.1",
+    "hash": "3cf5e622678bed0a"
   },
   "js/chat-notifications.js": {
     "stamp": "20261115.1",
@@ -84,36 +84,36 @@
     "hash": "66a1f9eebb6be898"
   },
   "js/data-transfer.js": {
-    "stamp": "20261127.1",
-    "hash": "593b26fc5fd2ee10"
+    "stamp": "20261220.1",
+    "hash": "6c912a1976c845da"
   },
   "js/dm-shared.js": {
     "stamp": "20261210.2",
     "hash": "0a86e7fd2a64d973"
   },
   "js/dm-ui.js": {
-    "stamp": "20261210.1",
-    "hash": "af58eca43df15b8c"
+    "stamp": "20261220.1",
+    "hash": "57b74da3089bb218"
   },
   "js/games.js": {
     "stamp": "20261127.1",
     "hash": "3f09fcc15bfc60d2"
   },
   "js/load.js": {
-    "stamp": "20261130.2",
-    "hash": "f2de5a2772efce52"
+    "stamp": "20261220.1",
+    "hash": "c79e986055b18372"
   },
   "js/movie-proxy-client.js.v2.js": {
-    "stamp": "20261219.1",
-    "hash": "cb9ff1aa8717ae0b"
+    "stamp": "20261220.1",
+    "hash": "75c65fcc5e9b8ae7"
   },
   "js/movie-sources.js.v2.js": {
     "stamp": "20261219.1",
     "hash": "17fcc3d9be3090f6"
   },
   "js/movies-ui.js": {
-    "stamp": "20261127.3",
-    "hash": "aad9eb3559e9767d"
+    "stamp": "20261220.1",
+    "hash": "2135137266403cb1"
   },
   "js/navigation.js": {
     "stamp": "20261124.1",
@@ -124,16 +124,16 @@
     "hash": "5bd355ead3be7e94"
   },
   "js/player-data.js": {
-    "stamp": "20261211.1",
-    "hash": "248c3d44bd684100"
+    "stamp": "20261220.1",
+    "hash": "d352cf5c94b17198"
   },
   "js/preload.js": {
     "stamp": "20261122.1",
     "hash": "bfdcb0a91c86712c"
   },
   "js/scramjet-init.js": {
-    "stamp": "20261219.1",
-    "hash": "f268d0e3df12a4be"
+    "stamp": "20261220.1",
+    "hash": "f9239d54979cdbde"
   },
   "js/settings.js": {
     "stamp": "20261103.1",

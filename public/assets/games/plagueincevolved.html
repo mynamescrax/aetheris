@@ -78,13 +78,30 @@
     }
 
     async function fetchPart(url) {
-      let res = await fetch(url)
-      if (res.status === 429 || res.status >= 500) {
-        await new Promise(resolve => setTimeout(resolve, 750))
-        res = await fetch(url)
+      const name = url.split("/").pop()
+      let buf
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        let res
+        try {
+          res = await fetch(url)
+          if (res.ok) {
+            buf = await res.arrayBuffer()
+            break
+          }
+        } catch (error) {
+          if (attempt === 2) throw new Error("Could not download " + name + ".", { cause: error })
+        }
+        let delay = 750
+        if (res && !res.ok) {
+          res.body?.cancel().catch(() => {})
+          const retryAfter = Number(res.headers?.get("Retry-After")) || 0
+          if ((res.status !== 429 && res.status < 500) || retryAfter > 10 || attempt === 2) {
+            throw new Error("Could not download " + name + " (HTTP " + res.status + ").")
+          }
+          delay = Math.max(delay, retryAfter * 1000)
+        }
+        await new Promise(resolve => setTimeout(resolve, delay))
       }
-      if (!res.ok) throw new Error("Could not download " + url.split("/").pop() + " (HTTP " + res.status + ").")
-      const buf = await res.arrayBuffer()
       loaded += buf.byteLength
       update()
       return new Uint8Array(buf)

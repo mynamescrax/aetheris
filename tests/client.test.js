@@ -5,11 +5,8 @@ import vm from "node:vm";
 
 // Runs the shipped relay client in a minimal browser sandbox and checks how it
 // rewrites window.fetch URLs.
-function loadClient() {
-  const source = fs.readFileSync(
-    new URL("../public/js/movie-proxy-client.js", import.meta.url),
-    "utf8",
-  );
+function loadClient(route = "/movie-proxy", base = null) {
+  const source = readPublic("js/movie-proxy-client.js.v2.js");
 
   const fetched = [];
 
@@ -70,7 +67,7 @@ function loadClient() {
   const HTMLSourceElement = ctor(Element);
 
   function XMLHttpRequest() {}
-  XMLHttpRequest.prototype.open = function () {};
+  XMLHttpRequest.prototype.open = function (_method, url) { this.url = String(url); };
 
   function Image() {}
   Image.prototype = {};
@@ -80,16 +77,16 @@ function loadClient() {
     URL,
     URLSearchParams,
     location: {
-      href: "https://aetheris.win/movie-proxy?url=https%3A%2F%2Fflixer.su%2Fwatch%2Fmovie%2F969681",
+      href: `https://aetheris.win${route}?url=https%3A%2F%2Fflixer.su%2Fwatch%2Fmovie%2F969681`,
       origin: "https://aetheris.win",
       host: "aetheris.win",
-      pathname: "/movie-proxy",
+      pathname: route,
       search: "?url=https%3A%2F%2Fflixer.su%2Fwatch%2Fmovie%2F969681",
       hash: "",
     },
     history: { replaceState() {} },
     document: {
-      querySelector: () => null,
+      querySelector: () => base && { getAttribute: () => base },
       addEventListener() {},
     },
     navigator: {},
@@ -107,6 +104,7 @@ function loadClient() {
     window: null,
   };
   sandbox.window = {
+    __MOVIE_PROXY_ROUTE__: route,
     __MOVIE_PROXY_TARGET__: "https://flixer.su/watch/movie/969681",
     __MOVIE_PROXY_ORIGIN__: "https://flixer.su",
     fetch: (input) => {
@@ -124,9 +122,13 @@ function loadClient() {
   };
 
   const context = vm.createContext(sandbox);
-  vm.runInContext(source, context, { filename: "movie-proxy-client.js" });
+  vm.runInContext(source, context, { filename: "movie-proxy-client.js.v2.js" });
   return { sandbox, fetched };
 }
+
+test("the legacy and v2 relay clients stay in sync", () => {
+  assert.equal(readPublic("js/movie-proxy-client.js"), readPublic("js/movie-proxy-client.js.v2.js"));
+});
 
 test("nested relay URLs are unwrapped before proxying (subtitle endpoint)", () => {
   const { sandbox, fetched } = loadClient();
@@ -155,7 +157,7 @@ test("already-proxied and plain provider URLs keep their behavior", () => {
   const already =
     "/movie-proxy?url=" + encodeURIComponent("https://cdn.test/a.js");
   sandbox.window.fetch(already);
-  assert.equal(fetched[0], already);
+  assert.equal(fetched[0], sandbox.location.origin + already);
 
   sandbox.window.fetch("api.php?a=sub&ref=abc");
   const proxied = new URL(fetched[1]);
@@ -164,6 +166,35 @@ test("already-proxied and plain provider URLs keep their behavior", () => {
     new URL(proxied.searchParams.get("url")).href,
     "https://flixer.su/watch/movie/api.php?a=sub&ref=abc",
   );
+});
+
+test("a provider base resolves its assets but cannot capture relay URLs", () => {
+  for (const route of ["/movie-proxy", "/movie-proxy/v2"]) {
+    const { sandbox, fetched } = loadClient(route, "../shared/");
+    const { fetch } = sandbox.window;
+    fetch("boot.js");
+    assert.equal(
+      new URL(fetched.shift()).searchParams.get("url"),
+      "https://flixer.su/watch/shared/boot.js",
+    );
+    const wrapped = route + "?url=" +
+      encodeURIComponent("https://cdn.test/stream?a=1%2B2&b=3") +
+      "&referer=https%3A%2F%2Fplayer.test%2F";
+    for (const input of [wrapped, "/" + wrapped, new URL(wrapped, "https://flixer.su/")]) {
+      fetch(input);
+      assert.equal(fetched.shift(), sandbox.location.origin + wrapped);
+    }
+    fetch("/movie-proxy-stats?url=example");
+    assert.equal(
+      new URL(fetched.shift()).searchParams.get("url"),
+      "https://flixer.su/movie-proxy-stats?url=example",
+    );
+  }
+  const { sandbox } = loadClient("/movie-proxy/v2", "https://assets.test/scripts/");
+  const xhr = new sandbox.XMLHttpRequest();
+  const query = "?url=" + encodeURIComponent("https://stream.test/media");
+  xhr.open("GET", new URL("/movie-proxy" + query, "https://assets.test/"));
+  assert.equal(xhr.url, sandbox.location.origin + "/movie-proxy/v2" + query);
 });
 
 function readPublic(path) {

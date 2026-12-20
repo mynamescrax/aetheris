@@ -105,6 +105,43 @@ test("failed assets return non-cacheable errors, not fake Unity data", async () 
   } finally { await app.close(); }
 });
 
+test("split loaders wait out the relay cooldown and stop on a long missing-file delay", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  for (const [page, start, end] of [
+    ["adatewithdeath", "async function fetchPart(", "async function fetchAndMerge("],
+    ["amandatheadventurer", "async function mergeFiles(", "function getParts("],
+    ["plagueincevolved", "async function fetchPart(", "/* CONFIG ONLY */"],
+  ]) {
+    const html = readFileSync(new URL(`../public/assets/games/${page}.html`, import.meta.url), "utf8");
+    const times = [], answers = [];
+    const outage = now;
+    const app = fixture({ fetchimpl: async url => {
+      if (url.endsWith("missing.part1")) return new Response(null, { status: 404 });
+      if (now === outage) return new Response(null, { status: 503 });
+      return new Response(Uint8Array.of(42));
+    } });
+    try {
+      const context = {
+        Blob, URL: { createObjectURL: blob => blob }, loaded: 0, loadingText: {}, update() {},
+        setTimeout(resolve, delay) { times.push(delay); now += delay; resolve(); },
+        fetch: async file => {
+          const res = await app.inject(opaqueAssetUrl("jsdelivr", `gh/u/r@main/${file}`));
+          answers.push(res.statusCode);
+          return new Response(res.rawPayload, { status: res.statusCode, headers: res.headers });
+        },
+      };
+      vm.runInNewContext(html.slice(html.indexOf(start), html.indexOf(end)), context);
+      const load = file => context.mergeFiles ? context.mergeFiles([file]) : context.fetchPart(file, file);
+      const data = await load("game.zip.part1");
+      assert.deepEqual([...new Uint8Array(data instanceof Blob ? await data.arrayBuffer() : data)], [42], page);
+      await assert.rejects(load("missing.part1"), /HTTP 502/);
+      assert.deepEqual(times, [10000], page);
+      assert.deepEqual(answers, [502, 200, 502], page);
+    } finally { await app.close(); }
+  }
+});
+
 test("concurrent callers share an in-flight asset download", async () => {
   let calls = 0;
   const app = fixture({ fetchimpl: async () => {
@@ -151,6 +188,42 @@ test("binary validation distinguishes first and later split chunks", () => {
   assert.equal(validGameAsset("6b69ec426bff8a6bd4e760a1d5f507b9.wasm.part01", continuation), true);
   assert.equal(validGameAsset("6b69ec426bff8a6bd4e760a1d5f507b9.wasm.part00", continuation), false);
   assert.equal(validGameAsset("other.wasm.part01", continuation), false);
+  // Nonzero byte ranges start inside a file and can begin with text like "404:" or "<html".
+  assert.equal(validGameAsset("game.bin", Buffer.from("404: table entry"), { start: 64, end: 79, size: 1024 }), true);
+  assert.equal(validGameAsset("game.bin", Buffer.from("<html>embedded string"), { start: 64, end: 84, size: 1024 }), true);
+  assert.equal(validGameAsset("game.bin", Buffer.from("404: Not Found"), { start: 0, end: 13, size: 1024 }), false);
+});
+
+test("zero-based game manifests validate the header on part zero only", async () => {
+  const wasm = Buffer.concat([Buffer.from([0, 97, 115, 109, 1, 0, 0, 0, 0, 128, 16, 0]), Buffer.alloc(2047, 65)]);
+  assert.ok(WebAssembly.validate(wasm));
+  const continuation = wasm.subarray(1024);
+  const app = fixture({ fetchimpl: async url => new Response(
+    url.endsWith("1") ? continuation : url.includes("index2.wasm") ? wasm.subarray(0, 1024) : binary,
+  ) });
+  try {
+    for (const [mirror, second] of [
+      ["ghraw", "ParrrotVR/ultrapoolwebport/main/index2.wasm.part001"],
+      ["jsdelivr", "gh/wasmdotrip/Peak-Port@main/Build/WebGL.data.unityweb.part001"],
+      ["jsdelivr", "gh/dashiellbenton/ports@eba8ce5c67b504f01f3c536ffdbd4275e18d78b6/tmfds/Build/b70.data.unityweb.part001"],
+      ["jsdelivr", "gh/docs-g-classroommyflies/rte@main/Build/Build.data.unityweb.part1"],
+      ["jsdelivr", "gh/googleuserclassroomcontent/wassat@main/Build/FNaF_Shooter_GD.data.unityweb.part1"],
+    ]) {
+      const first = second.slice(0, -1) + "0";
+      const a = await app.inject(opaqueAssetUrl(mirror, first));
+      const b = await app.inject(opaqueAssetUrl(mirror, second));
+      assert.equal(a.statusCode, 200, first);
+      assert.equal(b.statusCode, 200, second);
+      assert.deepEqual(b.rawPayload, continuation);
+      if (second.includes(".wasm")) assert.ok(WebAssembly.validate(Buffer.concat([a.rawPayload, b.rawPayload])));
+      assert.equal(validGameAsset(first, continuation), false);
+      assert.equal(validGameAsset("other/" + second.split("/").pop(), continuation), false);
+      assert.equal(validGameAsset(second, Buffer.alloc(32)), false);
+      for (const error of ["<!DOCTYPE html>", "429: Too many requests", "Failed to fetch"]) {
+        assert.equal(validGameAsset(second, Buffer.from(error.padEnd(1024))), false);
+      }
+    }
+  } finally { await app.close(); }
 });
 
 test("the CDN relay rejects encoded traversal and enforces its cache budget", async () => {
@@ -545,6 +618,8 @@ test("a relay failure is still a CORS response", async () => {
     });
     assert.equal(result.statusCode, 502);
     assert.equal(result.headers["access-control-allow-origin"], "null");
+    assert.match(result.headers["access-control-expose-headers"], /Retry-After/);
+    assert.equal(result.headers["retry-after"], "10");
     assert.equal(result.headers.vary, "Origin");
   } finally { await app.close(); }
 });
@@ -828,6 +903,241 @@ test("HEAD probes report sizes without downloading the body", async () => {
   } finally { await app.close(); }
 });
 
+test("HEAD preserves unknown lengths and uses a completed GET ahead of older probes", async () => {
+  const calls = [];
+  const app = fixture({ fetchimpl: async (url, { method }) => {
+    calls.push(method || "GET");
+    if (!method) return new Response(binary);
+    const headers = url.endsWith("encoded") ? { "content-length": "47", "content-encoding": "gzip" } : {};
+    return new Response(null, { headers });
+  } });
+  try {
+    for (const url of [path, "/game-assets/m/ghraw/u/r/main/encoded"]) {
+      const probe = await app.inject({ method: "HEAD", url });
+      assert.equal(probe.statusCode, 200);
+      assert.equal(probe.headers["content-length"], undefined);
+      assert.equal(probe.headers["accept-ranges"], "bytes");
+      assert.equal(probe.rawPayload.length, 0);
+      assert.equal((await app.inject(url)).statusCode, 200);
+      const warm = await app.inject({ method: "HEAD", url });
+      assert.equal(warm.headers["content-length"], String(binary.length));
+      assert.equal(warm.rawPayload.length, 0);
+    }
+    assert.deepEqual(calls, ["HEAD", "GET", "HEAD", "GET"]);
+  } finally { await app.close(); }
+});
+
+test("one-byte probes, open ranges and suffixes work cold and from memory without replacing the build", async () => {
+  const url = opaqueAssetUrl("ghraw", "NotRexed/HowToFishPort/main/Build/WebGL.wasm");
+  const bytes = Buffer.concat([Buffer.from([0, 97, 115, 109]), Buffer.alloc(1020, 77)]);
+  const ranges = new Map([["bytes=0-0", [0, 0]], ["bytes=2-7", [2, 7]], ["bytes=999-", [999, 1023]],
+    ["bytes=-8", [1016, 1023]], ["bytes=1022-2000", [1022, 1023]]]);
+  const calls = [];
+  const app = fixture({ fetchimpl: async (_url, { headers }) => {
+    calls.push(headers.range);
+    if (!headers.range) return new Response(bytes);
+    if (headers.range === "bytes=1024-") return new Response(null, { status: 416, headers: { "content-range": "bytes */1024" } });
+    const [start, end] = ranges.get(headers.range);
+    return new Response(bytes.subarray(start, end + 1), {
+      status: 206, headers: { "content-range": `bytes ${start}-${end}/1024` },
+    });
+  } });
+  try {
+    for (const warm of [false, true]) {
+      for (const [range, [start, end]] of ranges) {
+        const r = await app.inject({ url, headers: { range, origin: "null" } });
+        assert.equal(r.statusCode, 206, range);
+        assert.equal(r.headers["content-range"], `bytes ${start}-${end}/1024`);
+        assert.equal(r.headers["accept-ranges"], "bytes");
+        assert.equal(r.headers["access-control-allow-origin"], "null");
+        assert.equal(r.headers["content-length"], String(end - start + 1));
+        assert.deepEqual(r.rawPayload, bytes.subarray(start, end + 1));
+      }
+      const beyond = await app.inject({ url, headers: { range: "bytes=1024-" } });
+      assert.equal(beyond.statusCode, 416);
+      assert.equal(beyond.headers["content-range"], "bytes */1024");
+      assert.equal(beyond.headers["cache-control"], "no-store");
+      const full = await app.inject({ url, headers: warm ? { range: "bytes=1-2,4-5" } : {} });
+      assert.equal(full.statusCode, 200);
+      assert.deepEqual(full.rawPayload, bytes);
+    }
+    assert.deepEqual(calls, [...ranges.keys(), "bytes=1024-", undefined]);
+  } finally { await app.close(); }
+});
+
+test("an ignored cold range stops a sized stream early and sizes a chunked stream on disk", async () => {
+  const size = 5 * 1024 * 1024;
+  let pulls = 0, cancelled = false;
+  const calls = [];
+  const app = fixture({ fetchimpl: async (url, { headers }) => {
+    calls.push(headers.range);
+    if (url.endsWith("chunked.bin")) return new Response(Buffer.alloc(size, 8));
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (pulls++ === size / 65536) controller.close();
+        else controller.enqueue(Buffer.alloc(65536, 7));
+      },
+      cancel() { cancelled = true; },
+    }), { headers: { "content-length": String(size) } });
+  } });
+  try {
+    const root = "/game-assets/m/ghraw/u/r/main/";
+    const probe = await app.inject({ url: root + "sized.bin", headers: { range: "bytes=0-0" } });
+    assert.equal(probe.statusCode, 206);
+    assert.equal(probe.headers["content-range"], `bytes 0-0/${size}`);
+    assert.deepEqual([...probe.rawPayload], [7]);
+    assert.ok(cancelled && pulls < 5, "the rest of the full body was cancelled");
+    const url = root + "chunked.bin";
+    const tail = await app.inject({ url, headers: { range: `bytes=${size - 2}-` } });
+    assert.equal(tail.statusCode, 206);
+    assert.equal(tail.headers["content-range"], `bytes ${size - 2}-${size - 1}/${size}`);
+    assert.deepEqual([...tail.rawPayload], [8, 8]);
+    const head = await app.inject({ url, method: "HEAD" });
+    assert.equal(head.headers["content-length"], String(size));
+    assert.equal(head.headers["accept-ranges"], "bytes");
+    assert.deepEqual(calls, ["bytes=0-0", `bytes=${size - 2}-`]);
+  } finally { await app.close(); }
+});
+
+test("chunked probes and bounded slices also work with disk caching disabled", async () => {
+  const previous = process.env.GAME_ASSET_DISK_CACHE_MB;
+  let register;
+  try {
+    process.env.GAME_ASSET_DISK_CACHE_MB = "0";
+    ({ registerGameAssets: register } = await import("../lib/game-assets.js?range-no-disk"));
+  } finally {
+    if (previous === undefined) delete process.env.GAME_ASSET_DISK_CACHE_MB;
+    else process.env.GAME_ASSET_DISK_CACHE_MB = previous;
+  }
+  const app = Fastify();
+  const size = 5 * 1024 * 1024 + 7;
+  const bytes = Buffer.alloc(size, 6).fill(8, size - 7);
+  register(app, { fetchimpl: async () => new Response(new ReadableStream({
+    start(controller) {
+      for (let i = 0; i < size; i += 65536) controller.enqueue(bytes.subarray(i, i + 65536));
+      controller.close();
+    },
+  })) });
+  try {
+    const url = "/game-assets/m/ghraw/u/r/main/chunked.bin";
+    for (const [range, start, end] of [["bytes=0-0", 0, 0], ["bytes=-12", size - 12, size - 1],
+      [`bytes=${size - 9}-${size + 1}`, size - 9, size - 1]]) {
+      const res = await app.inject({ url, headers: { range } });
+      assert.equal(res.statusCode, 206);
+      assert.equal(res.headers["content-range"], `bytes ${start}-${end}/${size}`);
+      assert.deepEqual(res.rawPayload, bytes.subarray(start, end + 1));
+    }
+    const full = await app.inject({ url, headers: { range: "bytes=0-" } });
+    assert.equal(full.statusCode, 200, "an unbounded request gets the full stream when there is nowhere to store it");
+    assert.equal(full.headers["accept-ranges"], "none");
+    assert.ok(full.rawPayload.equals(bytes));
+  } finally { await app.close(); }
+});
+
+test("HEAD stays independent of stalled GETs, small probes release slots, and whole ranges populate cache", async () => {
+  const size = 5 * 1024 * 1024;
+  const bytes = Buffer.alloc(size, 61);
+  let releaseStalled, releaseProbes;
+  const stalled = new Promise(resolve => { releaseStalled = resolve; });
+  const hold = new Promise(resolve => { releaseProbes = resolve; });
+  let probeChunks = 0;
+  let fullCalls = 0;
+  const app = fixture({ fetchimpl: async (url, { method, signal }) => {
+    if (url.endsWith("stalled.bin")) {
+      if (method === "HEAD") return new Response(null, { headers: { "content-length": "9876" } });
+      await new Promise((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        stalled.then(resolve);
+      });
+      return new Response("ok");
+    }
+    if (url.includes("probe-")) {
+      let sent = 0;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          if (sent <= 4 * 1024 * 1024) {
+            controller.enqueue(Buffer.alloc(1024 * 1024, 5));
+            sent += 1024 * 1024;
+            return;
+          }
+          probeChunks++;
+          await hold;
+          controller.close();
+        },
+      }));
+    }
+    if (url.endsWith("whole-big.bin")) {
+      fullCalls++;
+      return new Response(bytes, {
+        status: 206,
+        headers: { "content-range": `bytes 0-${size - 1}/${size}` },
+      });
+    }
+    if (url.endsWith("whole-small.bin")) {
+      fullCalls++;
+      const small = Buffer.alloc(1024, 9);
+      return new Response(small, {
+        status: 206,
+        headers: { "content-range": "bytes 0-1023/1024" },
+      });
+    }
+    return new Response("fast");
+  } });
+  try {
+    const root = "/game-assets/m/ghraw/u/r/main/";
+    const hung = app.inject(root + "stalled.bin");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const head = await app.inject({ method: "HEAD", url: root + "stalled.bin" });
+    assert.equal(head.statusCode, 200);
+    assert.equal(head.headers["content-length"], "9876");
+    releaseStalled();
+    await hung;
+
+    const probes = [1, 2, 3, 4].map(n => app.inject({ url: `${root}probe-${n}.bin`, headers: { range: "bytes=0-0" } }));
+    const deadline = Date.now() + 2000;
+    while (probeChunks < 4 && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.equal(probeChunks, 4);
+    assert.equal((await app.inject(root + "unrelated.bin")).body, "fast", "four 1-byte chunked probes must not starve download slots");
+    releaseProbes();
+    for (const res of await Promise.all(probes)) assert.equal(res.statusCode, 206);
+
+    for (const [name, expected] of [["whole-big.bin", size], ["whole-small.bin", 1024]]) {
+      const before = fullCalls;
+      const first = await app.inject({ url: root + name, headers: { range: "bytes=0-" } });
+      assert.equal(first.statusCode, 206);
+      assert.equal(first.headers["content-range"], `bytes 0-${expected - 1}/${expected}`);
+      assert.equal(first.rawPayload.length, expected);
+      const second = await app.inject(root + name);
+      assert.equal(second.statusCode, 200);
+      assert.equal(second.rawPayload.length, expected);
+      assert.equal(fullCalls - before, 1, `${name}: bytes=0- populated cache for later GETs`);
+    }
+  } finally {
+    releaseStalled?.();
+    releaseProbes?.();
+    await app.close();
+  }
+});
+
+test("a cold partial response cannot satisfy a simultaneous full GET or escape the size cap", async () => {
+  const app = fixture({ maxFileBytes: 1000, fetchimpl: async (url, { headers }) => {
+    await new Promise(setImmediate);
+    if (url.endsWith("x.bin") && !headers.range) return new Response("abcdefgh");
+    return new Response("b", { status: 206, headers: {
+      "content-range": url.endsWith("big.bin") ? "bytes 1-1/1001" : "bytes 1-1/8",
+    } });
+  } });
+  try {
+    const root = "/game-assets/m/ghraw/u/r/main/";
+    const slice = name => app.inject({ url: root + name, headers: { range: "bytes=1-1" } });
+    const [part, full] = await Promise.all([slice("x.bin"), app.inject(root + "x.bin")]);
+    assert.equal(part.payload, "b");
+    assert.equal(full.payload, "abcdefgh");
+    assert.equal((await slice("big.bin")).statusCode, 502);
+    assert.equal((await app.inject(root + "unsolicited.bin")).statusCode, 502);
+  } finally { await app.close(); }
+});
+
 test("large assets stream instead of being buffered whole", async () => {
   const size = 20 * 1024 * 1024;
   let upstreamCalls = 0;
@@ -927,92 +1237,163 @@ test("a visitor that walks away leaves no half-written build behind", async () =
   }
 });
 
-test("an upstream that stops halfway continues on the next mirror", async () => {
-  // A jsDelivr edge that stops sending used to end the whole request: the
-  // visitor waited for the stall guard, got a truncated build and reloaded.
-  // The bytes already sent stay with the visitor and the next mirror is
-  // asked for the rest.
-  const size = 6 * 1024 * 1024;
-  const chunk = 65536;
-  const delivered = 16;
+function interrupted(bytes, cut, headers, status = 200) {
+  let sent = 0;
+  return new Response(new ReadableStream({
+    pull(controller) {
+      if (sent === cut) return controller.error(new Error("upstream stalled"));
+      const end = Math.min(cut, sent + 65536);
+      controller.enqueue(bytes.subarray(sent, end));
+      sent = end;
+    },
+  }), { headers, status });
+}
+
+test("interrupted builds resume by validator or commit and replay matching full bodies without duplication", async () => {
+  const size = 5 * 1024 * 1024, cut = 1024 * 1024 + 9;
+  const bytes = Buffer.alloc(size, 42).fill(17, 0, cut);
+  for (const { etag, pinned, partial } of [
+    { etag: '"a"', partial: true }, { pinned: true, partial: true },
+    { etag: '"a"' }, { etag: 'W/"a"' }, {},
+  ]) {
+    const calls = [];
+    const url = `/game-assets/m/jsdelivr/gh/u/r@${pinned ? GAME_ASSET_REVISION : "main"}/build.bin`;
+    const app = fixture({ fetchimpl: async (url, { headers }) => {
+      calls.push({ url, ...headers });
+      const meta = { "content-length": String(size) };
+      if (etag) meta.etag = etag;
+      if (calls.length === 1) return interrupted(bytes, cut, meta);
+      if (partial) return new Response(bytes.subarray(cut), { status: 206, headers: {
+        ...meta, "content-range": `bytes ${cut}-${size - 1}/${size}`, "content-length": String(size - cut),
+      } });
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(bytes.subarray(0, cut - 100));
+        controller.enqueue(bytes.subarray(cut - 100));
+        controller.close();
+      } }), { headers: meta });
+    } });
+    try {
+      const first = await app.inject(url);
+      assert.equal(first.statusCode, 200);
+      assert.ok(first.rawPayload.equals(bytes));
+      const cached = await app.inject(url);
+      assert.ok(cached.rawPayload.equals(bytes));
+      assert.equal(calls.length, 2);
+      assert.notEqual(calls[0].url, calls[1].url);
+      assert.equal(calls[1].range, pinned || etag === '"a"' ? `bytes=${cut}-` : undefined);
+      assert.equal(calls[1]["if-range"], etag === '"a"' ? etag : undefined);
+    } finally { await app.close(); }
+  }
+
+  // Distinct mirrors can emit different strong ETags for the same pinned commit.
   const calls = [];
-  const app = fixture({ fetchimpl: async (url, options) => {
-    calls.push({ url, range: options.headers.range || null });
-    const start = options.headers.range
-      ? Number(options.headers.range.replace("bytes=", "").replace("-", ""))
-      : 0;
-    let sent = start;
-    let pulls = 0;
-    const body = new ReadableStream({
-      pull(controller) {
-        if (!options.headers.range && pulls >= delivered) {
-          // The first mirror delivers a megabyte and then stops.
-          controller.error(new Error("upstream stalled"));
-          return;
-        }
-        pulls++;
-        if (sent >= size) {
-          controller.close();
-          return;
-        }
-        controller.enqueue(new Uint8Array(chunk));
-        sent += chunk;
-      },
-    });
-    return new Response(body, {
-      status: options.headers.range ? 206 : 200,
-      headers: { "content-length": String(size - start) },
-    });
-  }});
+  const pinnedUrl = `/game-assets/m/jsdelivr/gh/u/r@${GAME_ASSET_REVISION}/same-commit.bin`;
+  const app = fixture({ fetchimpl: async (_url, { headers }) => {
+    calls.push(headers);
+    if (calls.length === 1) return interrupted(bytes, cut, { etag: '"mirror-1"', "content-length": String(size) });
+    return new Response(bytes, { headers: { etag: '"mirror-2"', "content-length": String(size) } });
+  } });
   try {
-    const result = await app.inject("/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1");
-    assert.equal(result.statusCode, 200);
-    const served = await bodyOf(result);
-    assert.equal(served.length, size, "the visitor gets the whole build");
-    assert.ok(calls.length >= 2, "the transfer moved to another mirror");
-    assert.equal(
-      calls[1].range,
-      `bytes=${delivered * chunk}-`,
-      "the next mirror is asked for the missing bytes",
-    );
-    assert.notEqual(calls[0].url, calls[1].url, "a different mirror is used");
+    const res = await app.inject(pinnedUrl);
+    assert.equal(res.statusCode, 200);
+    assert.ok(res.rawPayload.equals(bytes));
+    assert.equal(calls.length, 2);
   } finally { await app.close(); }
 });
 
-test("a mirror that ignores the range header does not duplicate bytes", async () => {
-  const size = 6 * 1024 * 1024;
-  const chunk = 65536;
-  const delivered = 16;
-  const calls = [];
-  const app = fixture({ fetchimpl: async (url, options) => {
-    calls.push({ url, range: options.headers.range || null });
-    let sent = 0;
-    let pulls = 0;
-    const body = new ReadableStream({
-      pull(controller) {
-        if (!options.headers.range && pulls >= delivered) {
-          controller.error(new Error("upstream stalled"));
-          return;
-        }
-        pulls++;
-        // The mirror ignores the range and sends the whole file again.
-        if (sent >= size) {
-          controller.close();
-          return;
-        }
-        controller.enqueue(new Uint8Array(chunk));
-        sent += chunk;
-      },
-    });
-    return new Response(body, { headers: { "content-length": String(size) } });
-  }});
-  try {
-    const result = await app.inject("/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1");
-    assert.equal(result.statusCode, 200);
-    const served = await bodyOf(result);
-    assert.equal(served.length, size, "the bytes the visitor already had are not sent twice");
-    assert.equal(calls[1].range, `bytes=${delivered * chunk}-`);
-  } finally { await app.close(); }
+test("an interrupted cold slice resumes at its absolute offset and stops at the requested end", async () => {
+  const size = 5 * 1024 * 1024, start = 65543, end = size - 100, cut = 262155;
+  const bytes = Buffer.alloc(size, 42).fill(5, 0, start).fill(18, start, start + cut).fill(7, end + 1);
+  const wanted = bytes.subarray(start, end + 1);
+  const range = `bytes=${start}-${end}`;
+  for (const ignored of [false, true]) {
+    const calls = [];
+    const app = fixture({ fetchimpl: async (_url, { headers }) => {
+      calls.push(headers.range);
+      const etag = '"same-file"';
+      if (calls.length === 1) return interrupted(wanted, cut, {
+        etag, "content-range": `bytes ${start}-${end}/${size}`,
+      }, 206);
+      if (ignored) return new Response(bytes, { headers: { etag, "content-length": String(size) } });
+      return new Response(wanted.subarray(cut), { status: 206, headers: {
+        etag, "content-range": `bytes ${start + cut}-${end}/${size}`,
+      } });
+    } });
+    try {
+      const res = await app.inject({ url: "/game-assets/m/jsdelivr/gh/u/r@main/build.bin", headers: { range } });
+      assert.equal(res.statusCode, 206);
+      assert.equal(res.headers["content-range"], `bytes ${start}-${end}/${size}`);
+      assert.ok(res.rawPayload.equals(wanted));
+      assert.deepEqual(calls, [range, `bytes=${start + cut}-${end}`]);
+    } finally { await app.close(); }
+  }
+});
+
+test("wrong offsets, totals, versions and changed prefixes are discarded before appending", async () => {
+  const size = 5 * 1024 * 1024, cut = 4 * 1024 * 1024;
+  const bytes = Buffer.alloc(size, 42).fill(17, 0, cut);
+  const wrong = Buffer.alloc(size - cut, 93);
+  const changed = Buffer.from(bytes);
+  changed[cut - 1]++;
+  changed.fill(93, cut);
+  const etag = '"original"';
+  const range = `bytes ${cut}-${size - 1}/${size}`;
+  for (const bad of [
+    () => new Response(wrong, { status: 206, headers: { etag } }),
+    () => new Response(wrong, { status: 206, headers: { etag, "content-range": `bytes 0-${wrong.length - 1}/${size}` } }),
+    () => new Response(wrong, { status: 206, headers: { etag, "content-range": `bytes ${cut}-${size - 2}/${size}` } }),
+    () => new Response(wrong, { status: 206, headers: { etag, "content-range": `bytes ${cut}-${size}/${size + 1}` } }),
+    () => new Response(wrong, { status: 206, headers: { etag, "content-range": range, "content-length": "1" } }),
+    () => new Response(wrong, { status: 206, headers: { etag, "content-range": range, "content-encoding": "gzip" } }),
+    () => new Response(wrong, { status: 206, headers: { "content-range": range } }),
+    () => new Response(wrong, { status: 206, headers: { etag: '"new"', "content-range": range } }),
+    () => new Response(changed),
+    () => new Response("Failed to fetch repository"),
+  ]) {
+    const calls = [];
+    const app = fixture({ fetchimpl: async (_url, { headers }) => {
+      calls.push(headers.range);
+      if (calls.length === 1) return interrupted(bytes, cut, { etag, "content-length": String(size) });
+      if (calls.length === 2) return bad();
+      return new Response(bytes.subarray(cut), { status: 206, headers: { etag, "content-range": range } });
+    } });
+    try {
+      const url = "/game-assets/m/jsdelivr/gh/u/r@main/build.bin";
+      assert.ok((await app.inject(url)).rawPayload.equals(bytes), String(bad));
+      assert.ok((await app.inject(url)).rawPayload.equals(bytes), "the complete build was cached");
+      assert.deepEqual(calls, [undefined, `bytes=${cut}-`, `bytes=${cut}-`]);
+    } finally { await app.close(); }
+  }
+});
+
+test("a pinned transfer cannot publish a changed @main tail or a short unknown-length replay", async () => {
+  const size = 5 * 1024 * 1024, cut = size - 65536;
+  const bytes = Buffer.alloc(size, 53);
+  for (const failure of ["changed", "short", "prefix only"]) {
+    const sized = failure === "changed";
+    const calls = [];
+    const app = fixture({ fetchimpl: async (url, { headers }) => {
+      calls.push([url, headers.range]);
+      if (calls.length === 1) return interrupted(bytes, cut, sized ? { etag: '"pinned"', "content-length": String(size) } : {});
+      if (calls.length === 2) {
+        if (failure === "prefix only") return new Response(bytes.subarray(0, cut));
+        if (failure === "short") return new Response("Failed to fetch repository");
+        return new Response(Buffer.alloc(size - cut, 54), {
+          status: 206, headers: { etag: '"changed"', "content-range": `bytes ${cut}-${size - 1}/${size}` },
+        });
+      }
+      return new Response(bytes, { headers: { "content-length": String(size) } });
+    } });
+    try {
+      const url = "/game-assets/1games-rips/trackdash/build.bin";
+      await assert.rejects(app.inject(url), { code: "LIGHT_ECONNRESET" });
+      assert.match(calls[1][0], /@main\//);
+      assert.equal(calls[1][1], sized ? `bytes=${cut}-` : undefined);
+      assert.ok((await app.inject(url)).rawPayload.equals(bytes));
+      assert.ok((await app.inject(url)).rawPayload.equals(bytes));
+      assert.equal(calls.length, 3);
+    } finally { await app.close(); }
+  }
 });
 
 test("a build that is on disk is served from there and supports ranges", async () => {
@@ -1122,14 +1503,16 @@ test("a length hint from a compressed body never truncates the asset", async () 
   } finally { await app.close(); }
 });
 
-test("a length hint larger than the body does not stall the response", async () => {
-  const app = fixture({ fetchimpl: async () => new Response("console.log(1);", {
-    headers: { "content-length": "999999" },
-  }) });
+test("a short uncompressed script falls back before caching", async () => {
+  let calls = 0;
+  const app = fixture({ fetchimpl: async () => ++calls === 1
+    ? new Response("console.lo", { headers: { "content-length": "999999" } })
+    : new Response("console.log(1);") });
   try {
-    const result = await app.inject("/game-assets/m/jsdelivr/gh/bubbls/clusterarchive@b7c6a3b/Release/UnityLoader.js");
-    assert.equal(result.statusCode, 200);
-    assert.equal((await bodyOf(result)).toString(), "console.log(1);");
+    const url = "/game-assets/m/jsdelivr/gh/bubbls/clusterarchive@b7c6a3b/Release/UnityLoader.js";
+    assert.equal((await app.inject(url)).payload, "console.log(1);");
+    assert.equal((await app.inject(url)).payload, "console.log(1);");
+    assert.equal(calls, 2);
   } finally { await app.close(); }
 });
 
@@ -1228,14 +1611,14 @@ test("a failed write to the disk cache costs the cache entry, not the download",
   const chunk = 65536;
   const dir = mkdtempSync(join(tmpdir(), "aetheris-assets-"));
   const app = Fastify();
-  registerGameAssets(app, { cacheDir: dir, fetchimpl: async () => {
+  registerGameAssets(app, { cacheDir: dir, fetchimpl: async url => {
     const body = new ReadableStream({
       start(controller) {
         for (let i = 0; i < size / chunk; i++) controller.enqueue(new Uint8Array(chunk));
         controller.close();
       },
     });
-    return new Response(body, { headers: { "content-length": String(size) } });
+    return url.endsWith("probe.bin") ? new Response(body) : new Response(body, { headers: { "content-length": String(size) } });
   }});
   // Every write into the cache directory now fails.
   rmSync(dir, { recursive: true, force: true });
@@ -1243,6 +1626,14 @@ test("a failed write to the disk cache costs the cache entry, not the download",
     const result = await app.inject("/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1");
     assert.equal(result.statusCode, 200);
     assert.equal((await bodyOf(result)).length, size, "the whole build still reaches the visitor");
+    const probe = await app.inject({ url: "/game-assets/m/ghraw/u/r/main/probe.bin", headers: { range: "bytes=0-0" } });
+    assert.equal(probe.statusCode, 206);
+    assert.equal(probe.headers["content-range"], `bytes 0-0/${size}`);
+    assert.equal(probe.rawPayload.length, 1);
+    const openEnded = await app.inject({ url: "/game-assets/m/ghraw/u/r/main/open-probe.bin", headers: { range: "bytes=1024-" } });
+    assert.equal(openEnded.statusCode, 200);
+    assert.equal(openEnded.headers["accept-ranges"], "none");
+    assert.equal(openEnded.rawPayload.length, size);
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1270,15 +1661,16 @@ test("a build that ends short of its announced length is never cached", async ()
   }});
   try {
     const url = "/game-assets/m/jsdelivr/gh/bubblfan/fnaf@main/1/resources.zip.part1";
-    await bodyOf(await app.inject(url));
+    await assert.rejects(app.inject(url), { code: "LIGHT_ECONNRESET" });
+    assert.equal(calls, 4, "every mirror was tried");
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.deepEqual(
       readdirSync(dir).filter(name => name.endsWith(".bin")),
       [],
       "a cut build is not a cache entry",
     );
-    await bodyOf(await app.inject(url));
-    assert.equal(calls, 2, "the next visitor asks upstream again");
+    await assert.rejects(app.inject(url), { code: "LIGHT_ECONNRESET" });
+    assert.equal(calls, 8, "the next visitor asks upstream again");
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
@@ -1412,6 +1804,90 @@ test("an aborted download closes its temp file and frees the descriptor", async 
   } finally {
     await app.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("disconnecting during a shared range probe keeps siblings alive and avoids false cooldowns", async () => {
+  const size = 5 * 1024 * 1024;
+  const bytes = Buffer.alloc(size, 33);
+  let releaseStream, calls = 0, cancelled = false, mirrorRetries = 0;
+  const hold = new Promise(resolve => { releaseStream = resolve; });
+  const app = fixture({ fetchimpl: async (url, { signal }) => {
+    if (url.endsWith("shared-probe.bin")) {
+      calls++;
+      let sent = 0;
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          if (sent === 0) {
+            controller.enqueue(bytes.subarray(0, 4 * 1024 * 1024 + 65536));
+            sent = 4 * 1024 * 1024 + 65536;
+            return;
+          }
+          await hold;
+          if (sent < size) {
+            controller.enqueue(bytes.subarray(sent));
+            sent = size;
+          }
+          controller.close();
+        },
+      }));
+    }
+    mirrorRetries++;
+    let sent = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        if (signal?.aborted) return;
+        if (sent === 0) {
+          controller.enqueue(bytes.subarray(0, 65536));
+          sent = 65536;
+          return;
+        }
+        await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+      },
+      cancel() { cancelled = true; },
+    }), { headers: { "content-length": String(size) } });
+  } });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  const { port } = app.server.address();
+  try {
+    const requestRange = (path, range) => new Promise((resolve, reject) => {
+      const req = http.get({ host: "127.0.0.1", port, path, headers: { range } }, res => {
+        const chunks = [];
+        res.on("data", c => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+        res.on("error", reject);
+      });
+      req.on("error", reject);
+      return req;
+    });
+    const sharedPath = "/game-assets/m/ghraw/u/r/main/shared-probe.bin";
+    const first = http.get({ host: "127.0.0.1", port, path: sharedPath, headers: { range: "bytes=0-0" } });
+    first.on("error", () => {});
+    const second = requestRange(sharedPath, "bytes=0-0");
+    await new Promise(r => setTimeout(r, 40));
+    first.destroy();
+    await new Promise(r => setTimeout(r, 40));
+    releaseStream();
+    const survived = await second;
+    assert.equal(survived.status, 206);
+    assert.equal(survived.headers["content-range"], `bytes 0-0/${size}`);
+    assert.equal(calls, 1, "disconnecting one shared reader must not abort the fill");
+
+    // Disconnecting the sole reader during an ignored suffix range aborts without retrying or cooling down.
+    const skipPath = "/game-assets/m/jsdelivr/gh/u/r@main/skip-cancel.bin";
+    const solo = http.get({ host: "127.0.0.1", port, path: skipPath, headers: { range: `bytes=${size - 4}-` } });
+    solo.on("error", () => {});
+    await new Promise(r => setTimeout(r, 40));
+    solo.destroy();
+    const deadline = Date.now() + 2000;
+    while (!cancelled && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    assert.ok(cancelled, "ignored-range skip loop cancelled on disconnect");
+    assert.equal(mirrorRetries, 1, "disconnect must not trigger fallback mirrors");
+    const after = await app.inject({ url: skipPath, headers: { range: "bytes=0-0" } });
+    assert.equal(after.statusCode, 206, "client cancellation must not populate failure cooldown");
+  } finally {
+    releaseStream?.();
+    await app.close();
   }
 });
 

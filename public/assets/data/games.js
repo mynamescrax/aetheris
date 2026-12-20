@@ -41,7 +41,9 @@ function absoluteurl(value, base) {
   if (typeof value !== "string" || !value.trim()) return "";
   try {
     var url = new URL(value, base);
-    return /^https?:$/.test(url.protocol) ? url.href : "";
+    return /^https?:$/.test(url.protocol) && !url.username && !url.password
+      ? url.href
+      : "";
   } catch (e) {
     return "";
   }
@@ -60,7 +62,8 @@ function fillgnmath(value) {
 
 function gnmathcatalog(raw) {
   // id -1 is their "suggest games" discord promo, not a game.
-  if (!raw || raw.id === -1) return null;
+  if (!raw || raw.id === -1 || typeof (raw.url || raw.html) !== "string")
+    return null;
   var title = raw.name || raw.title;
   if (!title || /^\[!\]/.test(String(title))) return null;
   return {
@@ -100,8 +103,9 @@ function velaracatalog(raw) {
 function selenitecatalog(raw) {
   if (!raw) return null;
   var title = raw.name || raw.title;
-  if (!title || !raw.directory) return null;
-  var dir = String(raw.directory)
+  if (!title || typeof raw.directory !== "string" || !raw.directory.trim())
+    return null;
+  var dir = raw.directory
     .split("/")
     .map(encodeURIComponent)
     .join("/");
@@ -151,7 +155,8 @@ function normalizegame(rawgame, fallbacksource) {
   for (var i = 0; i < keys.length; i++) game[keys[i]] = rawgame[keys[i]];
 
   if (!game.title && game.name) game.title = game.name;
-  if (game.title) game.title = cleantitle(game.title);
+  if (typeof game.title !== "string") return null;
+  game.title = cleantitle(game.title);
   if (!game.image && game.img) game.image = game.img;
 
   if (!game.source) game.source = fallbacksource || "unknown";
@@ -185,9 +190,8 @@ var GAMES_CACHE_TTL = 60 * 60 * 1000;
 // single dead provider makes every visit re-download every catalog. Retry it
 // sooner, and keep the failures so the library can offer its retry button.
 var GAMES_CACHE_PARTIAL_TTL = 10 * 60 * 1000;
-// Bump when the merge changes so clients do not keep a list built by the
-// previous rules.
-var GAMES_CACHE_SCHEMA = 22;
+// Bump when the merge or the default local launch targets change.
+var GAMES_CACHE_SCHEMA = 23;
 var GAMES_IDB = "aetheris-games-cache";
 var GAMES_STORE = "cache";
 var GAMES_IDB_KEY = "games";
@@ -307,7 +311,8 @@ async function fetchjson(url) {
     controller.abort();
   }, 20000);
   try {
-    var res = await fetch(url, { signal: controller.signal });
+    // Revalidate after a cache expiry or retry, including a changed local snapshot.
+    var res = await fetch(url, { signal: controller.signal, cache: "no-cache" });
     if (!res.ok) throw new Error("HTTP " + res.status);
     return await res.json();
   } finally {
@@ -925,6 +930,9 @@ function updategamesloading() {
 // Publish each catalog as it arrives instead of leaving the library blank
 // until the slowest provider finishes downloading.
 function publishgames() {
+  // A full retry can replace the saved snapshot once all providers are back.
+  if (cachedBase && gamelistbyload.filter(Boolean).length === gamesources.length)
+    cachedBase = null;
   window.games = mergegames(cachedBase ? [cachedBase].concat(gamelistbyload) : gamelistbyload);
   window.dispatchEvent(new Event("gamesupdated"));
 }
@@ -935,6 +943,8 @@ function publishgames() {
 // list expires quickly).
 function maybecachegames() {
   if (!window.games || !window.games.length || window.games === cachedBase) return;
+  // A failed full refresh must not persist a mix of old and new copies.
+  if (cachedBase && cachedProviders.size === gamesources.length) return;
   var errors = window.gamesLoadErrors.slice();
   gamesources.forEach(function (source, index) {
     if (!cachedProviders.has(source.name) && !gamelistbyload[index] && errors.indexOf(source.url) === -1)
@@ -969,7 +979,6 @@ function catalogitems(data) {
 }
 
 function loadgamesource(source, index) {
-  if (gamelistbyload[index]) return Promise.resolve(gamelistbyload[index]);
   if (gameloadpromises[index]) return gameloadpromises[index];
 
   var promise = fetchjson(source.url)
@@ -984,8 +993,11 @@ function loadgamesource(source, index) {
           return normalizegame(raw, source.name);
         })
         .filter(function (game) {
-          return !!(game && (game.url || game.html || game.iframe));
+          return game && game.title &&
+            absoluteurl(game.url || game.html || game.iframe, "https://aetheris.win/");
         });
+      if (!list.length)
+        throw new Error("No playable games in catalog: " + source.url);
       gamelistbyload[index] = list;
       var errorindex = window.gamesLoadErrors.indexOf(source.url);
       if (errorindex !== -1) window.gamesLoadErrors.splice(errorindex, 1);
@@ -1039,16 +1051,19 @@ async function loadgamesdata() {
   return window.games;
 }
 
-window.gamesretryfailed = function () {
-  var failed = [];
+window.gamesretryfailed = function (refreshIfComplete) {
+  // A deep link can be newer than an otherwise complete cached catalog.
+  var all = refreshIfComplete === true && !window.gamesLoadErrors.length;
+  var requests = [];
   gamesources.forEach(function (source, index) {
-    if (
-      !gamelistbyload[index] &&
-      window.gamesLoadErrors.indexOf(source.url) !== -1
-    )
-      failed.push(loadgamesource(source, index));
+    if (all || window.gamesLoadErrors.indexOf(source.url) !== -1)
+      requests.push(loadgamesource(source, index));
   });
-  return Promise.allSettled(failed);
+  return Promise.allSettled(requests).then(function (results) {
+    if (requests.length && !window.gamesLoading && window.gamesloaded)
+      window.dispatchEvent(new Event("gamesloaded"));
+    return results;
+  });
 };
 
 

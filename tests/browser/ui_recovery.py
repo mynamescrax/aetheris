@@ -5,7 +5,7 @@ from playwright.sync_api import sync_playwright, expect
 
 PUBLIC = Path(__file__).resolve().parents[2] / "public"
 APP_SHELL = PUBLIC.parent / "views" / "app-shell.html"
-SCRIPTS = {"site-core.js", "dm-shared.js", "dm-ui.js", "chat.js", "chat-notifications.js", "movie-sources.js", "movies-ui.js", "ai.js"}
+SCRIPTS = {"site-core.js", "dm-shared.js", "dm-ui.js", "chat.js", "chat-notifications.js", "movie-sources.js.v2.js", "movies-ui.js", "ai.js"}
 
 
 def open_page(browser, name, api, setup="", fragment=""):
@@ -18,6 +18,10 @@ def open_page(browser, name, api, setup="", fragment=""):
         if path.startswith("/api/"):
             status, data = api(path, route.request)
             return route.fulfill(status=status, json=data)
+        if path == "/movie-proxy":
+            return route.fulfill(content_type="text/html", body="""<button onclick="
+                parent.postMessage({type:'aetheris-movie-playback', state:'playing'}, location.origin)
+            ">Play</button>""")
         if path == "/index.html":
             return route.fulfill(path=APP_SHELL, content_type="text/html")
         if path in {"/" + name + ".html", "/load.html", "/minichat.html", "/chat.html"}:
@@ -106,17 +110,38 @@ def tv_resume(browser):
         return 200, {'results': [{'id': 123, 'name': 'TV Fixture', 'media_type': 'tv'}], 'total_pages': 1}
 
     page = open_page(browser, 'movies', api)
-    page.locator('#grid button').click()
+    play = page.frame_locator('#player').get_by_role('button', name='Play')
+
+    def queue_play_then(control):
+        expect(play).to_be_visible()
+        # Both clicks run in one task, before the outgoing frame's message can arrive.
+        control.evaluate("""control => {
+            window.receivedPlay = false;
+            window.addEventListener('message', e => {
+                window.receivedPlay = e.data?.type === 'aetheris-movie-playback' && e.data.state === 'playing';
+            }, {once: true});
+            document.querySelector('#player').contentDocument.querySelector('button').click();
+            control.click();
+        }""")
+        page.wait_for_function('window.receivedPlay')
+
+    page.locator('#grid button').press('Enter')
     page.locator('#seasonSel').select_option('2')
-    page.get_by_role('button', name='Episode 4: Episode 4').click()
+    first = page.get_by_role('button', name='Episode 1: Episode 1')
+    fourth = page.get_by_role('button', name='Episode 4: Episode 4')
+    expect(first).to_have_attribute('aria-pressed', 'true')
+    queue_play_then(fourth)
+    expect(fourth).to_have_attribute('aria-pressed', 'true')
     assert page.evaluate("!JSON.parse(localStorage.moviesRecent)[0].resume")
-    page.frame_locator('#player').locator('html').evaluate("() => parent.postMessage({type:'aetheris-movie-playback',state:'playing'}, location.origin)")
+    play.click()
     page.wait_for_function("JSON.parse(localStorage.moviesRecent)[0].resume?.episode === 4")
-    page.locator('#modalClose').click()
+    first.click()
+    queue_play_then(page.locator('#modalClose'))
+    expect(page.locator('#grid button')).to_be_focused()
     page.reload(wait_until='networkidle')
     page.get_by_role('button', name='TV Fixture: Resume S2 E4').click()
     expect(page.locator('#seasonSel')).to_have_value('2')
-    expect(page.get_by_role('button', name='Episode 4: Episode 4')).to_have_attribute('aria-pressed', 'true')
+    expect(fourth).to_have_attribute('aria-pressed', 'true')
     page.close()
 
 

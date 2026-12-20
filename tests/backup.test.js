@@ -3,9 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
-// Loads the browser backup helper in a minimal VM context. Only the pure
-// prepare/encode/decode paths are exercised; DOM and IndexedDB access happens
-// inside functions the tests never call.
+// Browser helpers run against isolated storage fixtures.
 function loadBackup(overrides = {}) {
   const context = {
     Buffer,
@@ -144,4 +142,55 @@ test("export excludes known downloads but keeps unfamiliar cache-named databases
   assert.ok(!names.includes("aetheris-games-cache"), "must skip the site cache");
   assert.ok(names.includes("somegamecache"), "an unknown database can contain saves");
   assert.ok(names.includes("/idbfs"), "must keep /idbfs");
+});
+
+test("export and import recognize only exact download names and serialized web origins", async () => {
+  const downloads = [
+    "UnityCache",
+    "https://cdn.example@UnityCache",
+    "http://localhost:8080@CachedXMLHttpRequests",
+    "https://[::1]:8443@gameFilesDB",
+  ];
+  const saves = [
+    "https://cdn.example@/idbfs",
+    "https://cdn.example@/userfs",
+    "https://cdn.example@WorldCacheSaves",
+    "https://cdn.example@UnityCache-v2",
+    "https://cdn.example@save@UnityCache",
+    "https://cdn.example/path@UnityCache",
+    "https://cdn.example?save@UnityCache",
+    "https://@UnityCache",
+    "file://@UnityCache",
+    "player@UnityCache",
+  ];
+  const all = downloads.concat(saves);
+  const { AetherisBackup: backup } = loadBackup({
+    indexedDB: { databases: async () => all.map(name => ({ name })) },
+  });
+  const listed = await backup.list();
+  assert.deepEqual(all.filter(name => listed.includes(name)), saves);
+  const indexedDB = Object.fromEntries(all.map(name => [name, { version: 1, stores: {} }]));
+  const prepared = backup.prepare({ format: "aetheris-backup", version: 2, indexedDB });
+  assert.deepEqual(Object.keys(prepared.databases), saves);
+});
+
+test("download cleanup uses tracked origins when enumeration fails and never deletes saves", async () => {
+  const download = "https://games.example@UnityCache";
+  const tracked = [download, download, "https://games.example@/idbfs", "player@UnityCache"];
+  const deleted = [];
+  const { AetherisCache } = loadBackup({
+    setTimeout, clearTimeout,
+    localStorage: { getItem: () => JSON.stringify(tracked) },
+    indexedDB: {
+      databases: async () => { throw new Error("Unavailable"); },
+      deleteDatabase(name) {
+        deleted.push(name);
+        const request = {};
+        queueMicrotask(() => request.onsuccess({ oldVersion: name === download ? 1 : 0 }));
+        return request;
+      },
+    },
+  });
+  assert.equal((await AetherisCache.resetDownloadedGames()).databases, 1);
+  assert.deepEqual(deleted, ["UnityCache", "CachedXMLHttpRequests", "gameFilesDB", download]);
 });

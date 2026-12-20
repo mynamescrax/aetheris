@@ -65,8 +65,6 @@ Each of these needs a product decision or live testing first.
   UBG-style). Abuse risk is LE rate-limit exhaustion.
 - AI model menu: no arrow-key navigation / listbox role.
 - `theme.js` `applyTheme()` doesn't persist the choice itself.
-- Enable the TikTok dedicated origin in production (DNS, Caddy and
-  TIKTOK_RELAY_HOST/TIKTOK_EMBEDDERS); unset configuration remains same-origin.
 - Verify staged deployment rollback and real playback on the production VPS.
 - The app keeps accounts in per-user JSON files: run one instance per
   `database/` directory.

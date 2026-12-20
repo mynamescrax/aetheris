@@ -16,7 +16,7 @@
     "check": "node scripts/check-source.js",
     "stamp": "node scripts/stamp-assets.js",
     "pack:public": "node scripts/pack-public.js",
-    "test": "node --test tests/*.test.js",
+    "test": "node --import ./tests/local-http.js --test tests/*.test.js",
     "bench:backend": "node scripts/benchmark-backend.js",
     "bench:storage": "node scripts/benchmark-storage.js"
   },

@@ -110,21 +110,19 @@
     window.addEventListener("resize", resizeGame);
     window.addEventListener("DOMContentLoaded", () => {
       resizeGame();
-      const ruffle = window.RufflePlayer?.newest() || window.RufflePlayer?.createPlayer();
+      const ruffle = window.RufflePlayer?.newest?.();
       if (ruffle && container) {
         const player = ruffle.createPlayer();
         player.style.width = "100%";
         player.style.height = "100%";
         player.style.background = "black";
         container.appendChild(player);
-        player.load("$1");
+        player.load("https://cdn.jsdelivr.net/gh/bubbls/UGS-file-encryption@8205c6599503d47644759535bc08277ad745b1f2/489640_civiballs.swf");
       } else {
         container.textContent = "Ruffle failed to load."; 
       }
     });
   </script>
-    
-    <embed src="https://cdn.jsdelivr.net/gh/bubbls/UGS-file-encryption@8205c6599503d47644759535bc08277ad745b1f2/489640_civiballs.swf" width="100%" height="100%">
 </body>
 </html>
 </Content>

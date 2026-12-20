@@ -67,13 +67,29 @@
             const buffers = [];
             for (let offset = 0; offset < fileParts.length; offset += 4) {
                 const batch = await Promise.all(fileParts.slice(offset, offset + 4).map(async part => {
-                    let response = await fetch(part);
-                    if (response.status === 429 || response.status >= 500) {
-                        await new Promise(resolve => setTimeout(resolve, 750));
-                        response = await fetch(part);
+                    let buffer;
+                    for (let attempt = 1; attempt <= 2; attempt++) {
+                        let response;
+                        try {
+                            response = await fetch(part);
+                            if (response.ok) {
+                                buffer = await response.arrayBuffer();
+                                break;
+                            }
+                        } catch (error) {
+                            if (attempt === 2) throw new Error(`Could not download ${part}.`, { cause: error });
+                        }
+                        let delay = 750;
+                        if (response && !response.ok) {
+                            response.body?.cancel().catch(() => {});
+                            const retryAfter = Number(response.headers?.get("Retry-After")) || 0;
+                            if ((response.status !== 429 && response.status < 500) || retryAfter > 10 || attempt === 2) {
+                                throw new Error(`Could not download ${part} (HTTP ${response.status}).`);
+                            }
+                            delay = Math.max(delay, retryAfter * 1000);
+                        }
+                        await new Promise(resolve => setTimeout(resolve, delay));
                     }
-                    if (!response.ok) throw new Error(`Could not download ${part} (HTTP ${response.status}).`);
-                    const buffer = await response.arrayBuffer();
                     doneparts++;
                     loadingText.textContent = `LOADING... (${doneparts}/${maxparts})`;
                     return buffer;

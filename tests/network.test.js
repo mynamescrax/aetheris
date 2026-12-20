@@ -173,9 +173,35 @@ test("HTML and JavaScript use the upstream document/module directory", () => {
   );
 });
 
+test("static URLs and inline CSS use the effective provider base on nested pages", () => {
+  const target = new URL("https://provider.test/players/v2/watch?id=3");
+  for (const [tag, directory] of [
+    ['<base href="/">', "https://provider.test/"],
+    ["<base href=../assets/>", "https://provider.test/players/assets/"],
+    ['<base href="https://cdn.test/player/">', "https://cdn.test/player/"],
+    ['<!-- <base href="/old/"> --><base href="./active/">', "https://provider.test/players/v2/active/"],
+  ]) {
+    const html = rewriteHtml(
+      `<html><head>${tag}<script src="boot.js"></script><style>.x{background:url(art.png)}</style></head>` +
+        '<body style="background:url(spinner.png)"><iframe data-src="next"></iframe><img srcset="a.png 1x"></body></html>',
+      target,
+      "https://relay.test",
+      "/movie-proxy/v2",
+    );
+    assert.ok(html.includes(`<base href="${directory}">`));
+    assert.ok(html.includes(`window.__MOVIE_PROXY_TARGET__="${target.href}"`));
+    for (const name of ["boot.js", "art.png", "spinner.png", "next", "a.png"]) {
+      assert.ok(
+        html.includes("https://relay.test/movie-proxy/v2?url=" + encodeURIComponent(directory + name)),
+        `${tag} ${name}`,
+      );
+    }
+  }
+});
+
 test("movie proxy client repairs provider-prefixed absolute relay URLs", () => {
   const client = fs.readFileSync(
-    new URL("../public/js/movie-proxy-client.js", import.meta.url),
+    new URL("../public/js/movie-proxy-client.js.v2.js", import.meta.url),
     "utf8",
   );
   assert.ok(client.includes("trimmed.indexOf(absoluteProxy)"));
@@ -221,7 +247,7 @@ test("movie proxy client repairs provider-prefixed absolute relay URLs", () => {
 
 test("all movie providers are configured as proxy-only", () => {
   const sources = fs.readFileSync(
-    new URL("../public/js/movie-sources.js", import.meta.url),
+    new URL("../public/js/movie-sources.js.v2.js", import.meta.url),
     "utf8",
   );
   assert.doesNotMatch(sources, /\bdirect\s*:\s*true\b/);

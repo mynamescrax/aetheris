@@ -15,6 +15,19 @@
     "CachedXMLHttpRequests",
     "gameFilesDB",
   ];
+  function isDownloadDatabase(name) {
+    if (typeof name !== "string") return false;
+    var at = name.indexOf("@");
+    if (!downloadDatabases.includes(name.slice(at + 1))) return false;
+    if (at === -1) return true;
+    // Scramjet prefixes names with the serialized origin. Other @ names may be saves.
+    var origin = name.slice(0, at);
+    try {
+      return /^https?:\/\//.test(origin) && new URL(origin).origin === origin;
+    } catch (_) {
+      return false;
+    }
+  }
   // Cache Storage names used by bundled game loaders. Unknown caches, large
   // saves and mixed IndexedDB mounts cannot be safely classified by size/name.
   var downloadCaches = new Set([
@@ -211,6 +224,7 @@
   async function resetDownloadedGames() {
     var deletedCaches = 0;
     var deletedDatabases = 0;
+    var names = window.indexedDB ? await listAllDatabaseNames() : [];
     var work = [];
     if (window.caches) {
       work.push(
@@ -229,7 +243,8 @@
       );
     }
     if (window.indexedDB) {
-      downloadDatabases.forEach(function (name) {
+      var downloads = new Set(downloadDatabases.concat(names.filter(isDownloadDatabase)));
+      downloads.forEach(function (name) {
         work.push(deleteDatabase(name).then(function (deleted) {
           if (deleted) deletedDatabases++;
         }, function (error) {
@@ -264,5 +279,6 @@
     resetSiteData: resetSiteData,
     databaseNames: databases.slice(),
     downloadDatabaseNames: downloadDatabases.slice(),
+    isDownloadDatabase: isDownloadDatabase,
   };
 })();

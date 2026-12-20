@@ -124,10 +124,14 @@
         var baseEl = document.querySelector("base[href]");
         var baseHref = baseEl && baseEl.getAttribute("href");
         if (baseHref) {
-          var resolved = new URL(baseHref, targetOrigin).href;
+          var resolved = new URL(baseHref, targetUrl);
           // Ignore a base that points at us (stale cached pages).
-          if (new URL(resolved).origin !== location.origin) {
-            upstreamBase = resolved;
+          if (
+            /^https?:$/.test(resolved.protocol) &&
+            !resolved.username && !resolved.password &&
+            resolved.origin !== location.origin
+          ) {
+            upstreamBase = resolved.href;
             baseResolved = true;
           }
         }
@@ -289,25 +293,32 @@
     ) {
       return rawUrl;
     }
-    if (
-      trimmed.startsWith(PROXY_ROUTE) ||
-      trimmed.includes(PROXY_ROUTE + "?url=") ||
-      trimmed.includes("/movie-proxy?url=") ||
-      trimmed.includes(location.host + PROXY_ROUTE)
-    ) {
-      return rawUrl;
-    }
     if (trimmed === "about:blank" || trimmed.charAt(0) === "#") return rawUrl;
 
     // Our own endpoints stay local; every other path belongs to upstream.
     try {
       var localCandidate = new URL(trimmed, location.href);
+      // A provider <base> also affects root-relative URLs from relayed JSON.
+      // Pin both forms to this relay without reserializing the query string.
+      if (
+        /^\/movie-proxy(?:\/v2)?$/.test(localCandidate.pathname) &&
+        !localCandidate.username && !localCandidate.password &&
+        localCandidate.searchParams.has("url") &&
+        (localCandidate.origin === location.origin ||
+          localCandidate.origin === targetOrigin ||
+          localCandidate.origin === new URL(resolveBase()).origin)
+      ) {
+        var route = localCandidate.pathname === "/movie-proxy"
+          ? PROXY_ROUTE : localCandidate.pathname;
+        return location.origin + route + localCandidate.search + localCandidate.hash;
+      }
       if (
         localCandidate.origin === location.origin &&
         (localCandidate.pathname === "/movie-ping" ||
-          localCandidate.pathname === "/js/movie-proxy-client.js")
+          localCandidate.pathname === "/js/movie-proxy-client.js" ||
+          localCandidate.pathname === "/js/movie-proxy-client.js.v2.js")
       ) {
-        return rawUrl;
+        return localCandidate.href;
       }
     } catch (e) {}
 
@@ -359,7 +370,7 @@
   var origOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
     var args = Array.prototype.slice.call(arguments);
-    if (url && typeof url === "string") {
+    if (url) {
       args[1] = toProxyUrl(url);
     }
     return origOpen.apply(this, args);

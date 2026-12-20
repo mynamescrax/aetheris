@@ -84,11 +84,16 @@
                     throw new Error(`Could not download ${part}. Reload to retry.`, { cause: error });
                 }
             }
-            if (response && !response.ok &&
-                ((response.status !== 429 && response.status < 500) || attempt === 3)) {
-                throw new Error(`Could not download ${part} (HTTP ${response.status}). Reload to retry.`);
+            let delay = 400 * attempt;
+            if (response && !response.ok) {
+                response.body?.cancel().catch(() => {});
+                const retryAfter = Number(response.headers?.get("Retry-After")) || 0;
+                if ((response.status !== 429 && response.status < 500) || retryAfter > 10 || attempt === 3) {
+                    throw new Error(`Could not download ${part} (HTTP ${response.status}). Reload to retry.`);
+                }
+                delay = Math.max(delay, retryAfter * 1000);
             }
-            await new Promise(resolve => setTimeout(resolve, 400 * attempt));
+            await new Promise(resolve => setTimeout(resolve, delay));
         }
     }
 

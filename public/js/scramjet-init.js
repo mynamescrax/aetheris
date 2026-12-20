@@ -10,7 +10,7 @@
   // edge node that cached the old copy keeps the old same-origin guard (which
   // aborts every local game) until its cache expires. The server marks a
   // versioned URL immutable and an unversioned one no-cache.
-  var PROXY_ENGINE_VERSION = "20261219.1";
+  var PROXY_ENGINE_VERSION = "20261220.1";
   var SCRAMJET_CORE_SRC = "/v/c/core.js?v=" + PROXY_ENGINE_VERSION;
   var SCRAMJET_CONTROLLER_SRC =
     "/v/r/api.js?v=" + PROXY_ENGINE_VERSION;
@@ -109,6 +109,8 @@
   // libcurl's init() never rejects if its WASM can't start, so time it out
   // instead of sitting on "Loading..." forever.
   var TRANSPORT_INIT_TIMEOUT = 15000;
+  // The player gives a blank iframe 15s, including worker startup and the page fetch.
+  var AUXILIARY_START_TIMEOUT = 4000;
 
   function withtimeout(promise, ms, message) {
     var timer;
@@ -125,11 +127,11 @@
   }
 
   // A stalled module fetch must not prevent the alternate transport starting.
-  function loadtransport(name) {
+  function loadtransport(name, timeout) {
     var path = name === "epoxy" ? "/v/t1/index.js" : "/v/t2/index.js";
     return withtimeout(
       import(path + "?v=" + PROXY_ENGINE_VERSION),
-      TRANSPORT_INIT_TIMEOUT,
+      timeout || TRANSPORT_INIT_TIMEOUT,
       name + " transport download timed out",
     );
   }
@@ -226,6 +228,7 @@
     var native = transport.request.bind(transport);
     var starting = null;
     var unavailable = false;
+    var token = starttoken;
 
     function getauxiliary() {
       if (auxiliarytransport) return Promise.resolve(auxiliarytransport);
@@ -233,14 +236,15 @@
         return Promise.reject(new Error("libcurl transport unavailable"));
       }
       if (!starting) {
-        var token = starttoken;
         starting = (async function () {
-          var mod = await loadtransport("libcurl");
+          var deadline = Date.now() + AUXILIARY_START_TIMEOUT;
+          var mod = await loadtransport("libcurl", AUXILIARY_START_TIMEOUT);
+          if (token !== starttoken) throw new Error("Proxy startup was reset. Try again.");
           var extra = new mod.default({ wisp: wispurl });
           try {
             await withtimeout(
               extra.init(),
-              TRANSPORT_INIT_TIMEOUT,
+              Math.max(0, deadline - Date.now()),
               "libcurl transport did not finish starting",
             );
           } catch (err) {
@@ -255,7 +259,7 @@
           return extra;
         })()
           .catch(function (err) {
-            // Don't retry the 15s init on every YouTube request.
+            // Don't repeat a failed startup on every YouTube request.
             unavailable = true;
             throw err;
           })
@@ -268,9 +272,10 @@
 
     transport.request = function (url, method, body, headers, signal) {
       function sendactive() {
+        if (token !== starttoken) return Promise.reject(new Error("Proxy startup was reset. Try again."));
         return native(url, method, body, headers, signal);
       }
-      if (!OVERSIZEDHEADERHOSTS.test(hostnameof(url))) return sendactive();
+      if (token !== starttoken || !OVERSIZEDHEADERHOSTS.test(hostnameof(url))) return sendactive();
       // Keep the original request if libcurl can't start (Apple devices where
       // the WASM build is unavailable): the caller still sees the real error.
       return getauxiliary().then(
@@ -308,7 +313,7 @@
     transport.request = function (url, method, body, headers, signal) {
       return native(url, method, body, headers, signal).catch(function (err) {
         var message = String((err && err.message) || err);
-        if (!TLSERROR.test(message)) throw err;
+        if (token !== starttoken || !TLSERROR.test(message)) throw err;
         if (
           typeof ReadableStream === "function" &&
           body instanceof ReadableStream
@@ -355,7 +360,7 @@
           })
           .catch(function (error) {
             switching = null;
-            if (host) delete tlsswappedhosts[host];
+            if (host && token === starttoken) delete tlsswappedhosts[host];
             throw error;
           });
         return switching.then(function (replacement) {
@@ -674,16 +679,30 @@
 
   // Local games used these stores before they were proxied. Keep both copies:
   // old saves win conflicts; saves created only after proxying are added.
-  function openexistingsave(name) {
+  function openexistingsave(name, signal) {
     return new Promise(function (resolve, reject) {
+      if (signal && signal.aborted) throw new Error("Game save check cancelled.");
       var request = window.indexedDB.open(name);
       var missing = false;
+      var blocked = false;
+      request.onblocked = function () {
+        blocked = true;
+        reject(new Error("Game saves are in use. Close other game tabs and retry."));
+      };
       request.onupgradeneeded = function () {
         missing = true;
         request.transaction.abort();
       };
       request.onsuccess = function () {
-        resolve(request.result);
+        var db = request.result;
+        // IndexedDB.open cannot be cancelled. Release late connections too.
+        if (blocked || (signal && signal.aborted)) {
+          db.close();
+          reject(new Error("Game save check cancelled."));
+          return;
+        }
+        db.onversionchange = function () { db.close(); };
+        resolve(db);
       };
       request.onerror = function () {
         if (missing) resolve(null);
@@ -738,12 +757,17 @@
     });
   }
 
-  async function mergemissingsaves(legacyName, proxyName) {
+  async function mergemissingsaves(legacyName, proxyName, signal) {
     var legacy = null;
     var proxied = null;
+    function close() {
+      if (legacy) legacy.close();
+      if (proxied) proxied.close();
+    }
+    if (signal) signal.addEventListener("abort", close);
     try {
-      legacy = await openexistingsave(legacyName);
-      proxied = await openexistingsave(proxyName);
+      legacy = await openexistingsave(legacyName, signal);
+      proxied = await openexistingsave(proxyName, signal);
       if (!legacy || !proxied) return;
       for (var storeName of Array.from(proxied.objectStoreNames)) {
         if (!legacy.objectStoreNames.contains(storeName)) continue;
@@ -767,12 +791,12 @@
         if (missing.length) await copySaveBatch(proxied, legacy, storeName, missing);
       }
     } finally {
-      if (legacy) legacy.close();
-      if (proxied) proxied.close();
+      if (signal) signal.removeEventListener("abort", close);
+      close();
     }
   }
 
-  async function preparelocalsaves() {
+  async function preparelocalsaves(signal) {
     var names = [];
     var prefix = location.origin + "@";
     if (window.indexedDB) {
@@ -797,7 +821,7 @@
       for (var name of probes) {
         for (var candidate of [name, prefix + name]) {
           if (names.indexOf(candidate) !== -1) continue;
-          var db = await openexistingsave(candidate);
+          var db = await openexistingsave(candidate, signal);
           if (db) {
             names.push(candidate);
             db.close();
@@ -809,7 +833,7 @@
         var legacyName = proxyName.slice(prefix.length);
         if (/cache/i.test(legacyName) || legacyName === "gameFilesDB") continue;
         if (names.indexOf(legacyName) !== -1)
-          await mergemissingsaves(legacyName, proxyName);
+          await mergemissingsaves(legacyName, proxyName, signal);
       }
     }
     return { names: names, prefix: prefix };
@@ -895,20 +919,55 @@
     });
   }
 
+  function localgame(frame, url) {
+    return frame.aetherisLocal && url &&
+      (url.origin === location.origin || url.origin === GAME_EMBED_ORIGIN) &&
+      url.pathname.indexOf("/assets/games/") === 0;
+  }
+
+  // The request hook can wait alongside the document download. Frame.go() and
+  // the injected client's storage hooks are synchronous, so neither can wait.
+  function preparegamesaves(frame) {
+    if (!frame || !frame.hooks || !frame.hooks.fetch || !frame.hooks.init || !$scramjet.Tap) return;
+    var ready;
+    $scramjet.Tap.tap(frame.hooks.fetch.request, function (context) {
+      var parsed = context.parsed;
+      if (context.request.method !== "GET" || !localgame(frame, parsed.url) ||
+          (parsed.destination !== "iframe" && parsed.destination !== "document")) return;
+      if (!ready) {
+        var abort = new AbortController();
+        ready = withtimeout(preparelocalsaves(abort.signal), 5000, "Game save check timed out.")
+          .then(function (saves) { installlocalsaves(frame, saves); })
+          .catch(function (error) {
+            // An unknown database name could start a new save over existing progress.
+            abort.abort();
+            ready = null;
+            throw error;
+          });
+      }
+      return ready;
+    });
+  }
+
   function installlocalsaves(frame, saves) {
-    if (!frame || !frame.hooks || !frame.hooks.init || !$scramjet.Tap) return;
-    var nativeStorage = new WeakMap();
-    function localgame(context) {
-      var url = context && context.client && context.client.url;
-      return (
-        frame.aetherisLocal &&
-        url &&
-        (url.origin === location.origin || url.origin === GAME_EMBED_ORIGIN) &&
-        url.pathname.indexOf("/assets/games/") === 0
-      );
+    if (!frame || !frame.aetherisLocal || !frame.hooks || !frame.hooks.init || !$scramjet.Tap) return;
+    // Copy missing aliases before the game runs so a quota error can be retried
+    // without launching against a partially migrated store. Keep both copies.
+    var storagePrefix = location.host + "@";
+    for (var storageName of ["localStorage", "sessionStorage"]) {
+      var storage = window[storageName];
+      if (!storage) continue;
+      for (var key of Object.keys(storage)) {
+        if (key.indexOf(storagePrefix) !== 0) continue;
+        var oldKey = key.slice(storagePrefix.length);
+        var value = storage.getItem(key);
+        if (value !== null && storage.getItem(oldKey) === null)
+          storage.setItem(oldKey, value);
+      }
     }
+    var nativeStorage = new WeakMap();
     $scramjet.Tap.tap(frame.hooks.init.pre, function (context) {
-      if (!localgame(context)) return;
+      if (!localgame(frame, context.client && context.client.url)) return;
       var storage = {};
       for (var name of ["localStorage", "sessionStorage"]) {
         try {
@@ -918,7 +977,7 @@
       nativeStorage.set(context.window, storage);
     });
     $scramjet.Tap.tap(frame.hooks.init.post, function (context) {
-      if (!localgame(context)) return;
+      if (!localgame(frame, context.client && context.client.url)) return;
       var win = context.window;
       var client = context.client;
       var captured = nativeStorage.get(win) || {};
@@ -953,14 +1012,6 @@
       for (var storageName of ["localStorage", "sessionStorage"]) {
         var storage = captured[storageName];
         if (!storage) continue;
-        var keys = Object.keys(storage);
-        var storagePrefix = location.host + "@";
-        for (var key of keys) {
-          if (key.indexOf(storagePrefix) !== 0) continue;
-          var oldKey = key.slice(storagePrefix.length);
-          if (storage.getItem(oldKey) === null)
-            storage.setItem(oldKey, storage.getItem(key));
-        }
         Object.defineProperty(win, storageName, {
           value: storage,
           configurable: true,
@@ -971,12 +1022,49 @@
   }
 
   var controllerpromise = null;
+  var activecontroller = null;
   // bumped by reset() so a startup that was already in flight can close its
   // own transport instead of publishing it as the active one after reset.
   var starttoken = 0;
 
+  function rebindworker() {
+    if (activecontroller &&
+        activecontroller.serviceWorkerController !== navigator.serviceWorker.controller)
+      activecontroller.setupMessagePort();
+  }
+
+  // Controller 0.0.14 keeps its original worker and a permanent revive listener.
+  // Reuse its port setup so the tab ID, frames, and transport survive an update.
+  function followworker(controller) {
+    if (typeof controller.setupMessagePort !== "function") return;
+    activecontroller = controller;
+    var setup = controller.setupMessagePort.bind(controller);
+    controller.setupMessagePort = function () {
+      var worker = navigator.serviceWorker.controller;
+      if (controller !== activecontroller || !worker) return;
+      var previous = controller.serviceWorkerController;
+      if (previous !== worker) {
+        controller.serviceWorkerController = worker;
+        // Bind immediately, even during the initial guard. The new ready ack
+        // clears the guard after the worker's duplicate startup revive message.
+        controller.guardServiceWorkerRevive = true;
+      }
+      try {
+        setup();
+      } catch (error) {
+        controller.serviceWorkerController = previous;
+        controller.guardServiceWorkerRevive = false;
+        console.warn("[init] Could not reconnect the proxy worker:", error);
+      }
+    };
+    navigator.serviceWorker.addEventListener("controllerchange", rebindworker);
+  }
+
   function getcontroller() {
-    if (controllerpromise) return controllerpromise;
+    if (controllerpromise) {
+      rebindworker();
+      return controllerpromise;
+    }
     var token = starttoken;
 
     controllerpromise = (async function () {
@@ -986,44 +1074,28 @@
         location.host +
         "/rt/";
 
-      // These four legs are independent: the engine bundles, the service
-      // worker, the legacy-save merge and the transport's fetch client. Run
-      // them together so a launch waits for the slowest instead of their sum.
-      // Each leg settles into a result object so one failure never leaves a
-      // started transport holding a wisp socket for a session that never began.
-      var legs = await Promise.all(
-        [
-          ensureloaded(),
-          waitforserviceworker(),
-          preparelocalsaves(),
-          createtransport(wispurl),
-        ].map(function (leg) {
-          return leg.then(
-            function (value) {
-              return { ok: true, value: value };
-            },
-            function (error) {
-              return { ok: false, error: error };
-            },
-          );
-        }),
-      );
-      var picked = legs[3].ok ? legs[3].value : null;
+      // Let all three settle so a failed launch can close its transport.
+      var legs = await Promise.allSettled([
+        ensureloaded(),
+        waitforserviceworker(),
+        createtransport(wispurl),
+      ]);
+      var picked = legs[2].value;
       var failedleg = legs.find(function (leg) {
-        return !leg.ok;
+        return leg.status === "rejected";
       });
       if (failedleg || !picked) {
         if (picked) closequietly(picked.transport);
         throw (
-          (failedleg && failedleg.error) ||
+          (failedleg && failedleg.reason) ||
           new Error("No proxy transport could be started.")
         );
       }
-      var sw = legs[1].value;
-      var saves = legs[2].value;
+      // A new worker may have taken control while the bundles were downloading.
+      var sw = navigator.serviceWorker.controller;
       var transport = picked.transport;
 
-      if (token !== starttoken) {
+      if (!sw || token !== starttoken) {
         closequietly(transport);
         throw new Error("Proxy startup was reset. Try again.");
       }
@@ -1056,6 +1128,7 @@
             },
           },
         });
+        followworker(controller);
         await withtimeout(
           controller.wait(),
           15000,
@@ -1082,16 +1155,19 @@
           servelocally(frame);
           chessDiagnostics(frame);
           installclock(frame);
-          installlocalsaves(frame, saves);
+          preparegamesaves(frame);
           return frame;
         };
         return controller;
       } catch (error) {
         // Don't leak the transport when controller startup fails: a retry
         // would otherwise build another one on top of it.
-        closequietly(transport);
-        if (activetransport === transport) activetransport = null;
+        if (activetransport === transport) {
+          closequietly(transport);
+          activetransport = null;
+        }
         if (token === starttoken) {
+          activecontroller = null;
           closequietly(auxiliarytransport);
           auxiliarytransport = null;
         }
@@ -1112,6 +1188,8 @@
   // or when the user hits "Try again".
   function resetcontroller() {
     starttoken++;
+    activecontroller = null;
+    tlsswappedhosts = Object.create(null);
     closequietly(activetransport);
     activetransport = null;
     closequietly(auxiliarytransport);

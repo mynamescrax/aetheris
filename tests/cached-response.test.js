@@ -89,7 +89,7 @@ test("live catalogs double the retry delay and recover after an outage", async (
   registerGameCatalogs(app, {
     async download() {
       if (++calls < 3) throw new Error("offline");
-      return [{ title: "Recovered" }];
+      return [{ title: "Recovered", location: "/recovered.html" }];
     },
   });
   const url = "/api/games/catalog/velara";

@@ -7,6 +7,7 @@ import vm from "node:vm";
 import {
   COOKIE_PATH,
   CookieJar,
+  RedirectCookies,
   toBrowserSetCookie,
 } from "../lib/tiktok-cookies.js";
 import {
@@ -39,15 +40,53 @@ function fetchHost(url, { headers } = {}) {
   });
 }
 
-test("a dedicated TikTok origin serves no site pages/APIs and redirects legacy relay URLs", async t => {
-  const upstream = createServer((_req, res) => {
-    res.writeHead(200, { "content-type": "text/html" });
-    res.end("<!doctype html><html><head></head><body><video></video></body></html>");
+async function gatewayFixture(t, handler, options = {}) {
+  const upstream = createServer(handler);
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const port = upstream.address().port;
+  const gateway = createTikTokGateway({
+    ...options,
+    resolveTarget: async raw => {
+      const url = new URL(raw);
+      if (url.protocol !== "http:" || !url.hostname.endsWith(".test") || url.port !== String(port))
+        throw new Error("Unexpected fixture URL");
+      return { url, addresses: [{ address: "127.0.0.1", family: 4 }] };
+    },
+  });
+  const server = createServer((req, res) => {
+    if (!gateway.handleRequest(req, res)) res.end("primary site");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections(); upstream.closeAllConnections();
+    await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => upstream.close(resolve))]);
+  });
+  return {
+    base: `http://127.0.0.1:${server.address().port}`, gateway, port,
+    pathFor: path => "/tiktok/tt?url=" + encodeURIComponent(`http://fixture.test:${port}${path}`),
+  };
+}
+
+test("TikTok runs same-origin on mirrors, remaps Bunny self-targets, and strips Bunny headers", async t => {
+  let seenHeaders = null;
+  let seenUrl = null;
+  const upstream = createServer((req, res) => {
+    seenHeaders = req.headers;
+    seenUrl = req.url;
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=3600" });
+    res.end(JSON.stringify({ ok: true }));
   });
   await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const port = upstream.address().port;
   const gateway = createTikTokGateway({
-    relayHost: "t.example.test", embedders: ["https://site.example.test"],
-    resolveTarget: async raw => ({ url: new URL(raw), addresses: [{ address: "127.0.0.1", family: 4 }] }),
+    resolveTarget: async raw => {
+      const url = new URL(raw);
+      if (url.hostname !== "www.tiktok.com") throw new Error("host not allowed");
+      return {
+        url: new URL(`http://127.0.0.1:${port}${url.pathname}${url.search}`),
+        addresses: [{ address: "127.0.0.1", family: 4 }],
+      };
+    },
   });
   const server = createServer((req, res) => {
     if (!gateway.handleRequest(req, res)) res.end("primary site");
@@ -58,62 +97,239 @@ test("a dedicated TikTok origin serves no site pages/APIs and redirects legacy r
     await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => upstream.close(resolve))]);
   });
   const base = `http://127.0.0.1:${server.address().port}`;
-  const relay = { host: "t.example.test" }, main = { host: "site.example.test" };
-  for (const path of ["/api/accounts/me", "/chat.html", "/js/site-core.js", "/movie-proxy", "/tiktok-config.js"]) {
-    const response = await fetchHost(base + path, { headers: relay });
-    assert.equal(response.status, 404, path);
-    await response.text();
-  }
-  const path = "/tiktok/tt?url=" + encodeURIComponent(`http://fixture.test:${upstream.address().port}/foryou`);
-  const legacy = await fetchHost(base + path, { headers: main });
-  assert.equal(legacy.status, 302);
-  assert.equal(legacy.headers.get("location"), "http://t.example.test" + path);
-  const page = await fetchHost(base + path, { headers: relay });
-  assert.equal(page.status, 200);
-  assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'self' https:\/\/site\.example\.test/);
-  assert.match(await page.text(), /<video>/);
-  const config = await fetchHost(base + "/tiktok-config.js", { headers: main });
-  assert.match(await config.text(), /TIKTOK_RELAY_ORIGIN = "http:\/\/t\.example\.test"/);
-  const normal = await fetchHost(base + "/foryou", { headers: { ...main, cookie: "aetheris_tt=1" } });
-  assert.equal(await normal.text(), "primary site");
-  for (const [host, url] of [["t.example.test", "/rt/"], ["site.example.test", "/tiktok/tt-ws?url=x"]]) {
-    let answer = "";
-    assert.equal(gateway.upgrade({ url, headers: { host } }, { end: value => { answer = value; } }, Buffer.alloc(0)), true);
-    assert.match(answer, /404/);
-  }
+  const bunny = {
+    host: "144.91.64.65",
+    "x-aetheris-delivery": "bunny",
+    "cdn-host": "fresh-byod.b-cdn.net",
+    "cdn-requestcountrycode": "US",
+    "x-forwarded-proto": "https",
+  };
+  const res = await fetchHost(
+    base + "/tiktok/tt?url=" + encodeURIComponent("https://fresh-byod.b-cdn.net/ttwid/check/?a=1"),
+    { headers: bunny },
+  );
+  assert.equal(res.status, 200);
+  assert.equal(seenUrl, "/ttwid/check/?a=1");
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("cdn-cache-control"), "no-store");
+  assert.equal(seenHeaders["x-aetheris-delivery"], undefined);
+  assert.equal(seenHeaders["cdn-host"], undefined);
+  assert.equal(seenHeaders["cdn-requestcountrycode"], undefined);
+
+  const client = await fetchHost(base + "/tiktok/tt-client.js", { headers: bunny });
+  assert.equal(client.status, 200);
+  assert.equal(client.headers.get("cdn-cache-control"), "no-store");
+  assert.doesNotMatch(site("tiktok.html"), /tiktok-config\.js|TIKTOK_RELAY_ORIGIN/);
 });
 
-test("TikTok isolation config rejects malformed hosts/origins and a misconfigured relay vhost fails closed", () => {
-  for (const relayHost of ["https://t.example", "user@t.example", "t.example/path", "t.example?x=y"])
-    assert.throws(() => createTikTokGateway({ relayHost, embedders: ["https://site.example"] }));
-  assert.throws(() => createTikTokGateway({ relayHost: "t.example", embedders: ["https://site.example/path"] }));
-  const gateway = createTikTokGateway({ relayHost: "" });
-  let status;
-  const response = { writeHead: code => { status = code; }, end() {} };
-  assert.equal(gateway.handleRequest({ url: "/api/accounts/me", headers: { host: "t.example", "x-aetheris-relay": "tiktok" } }, response), true);
-  assert.equal(status, 503);
+test("redirects apply scoped cookie changes only within the current request", async t => {
+  const seen = [];
+  const { base, port, pathFor } = await gatewayFixture(t, (req, res) => {
+    seen.push([req.url, req.headers.cookie?.split("; ").sort() || []]);
+    if (req.url === "/start") {
+      res.writeHead(302, { location: "/stage/one", "set-cookie": [
+        "pref=fresh; Path=/; HttpOnly", "gone=; Path=/; Max-Age=0",
+        "family=shared; Domain=.fixture.test; Path=/", "narrow=stage; Path=/stage", "short=1; Path=/",
+      ] });
+    } else if (req.url === "/stage/one") {
+      res.writeHead(302, { location: "/stage-two", "set-cookie": "short=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT" });
+    } else if (req.url === "/stage-two") {
+      res.writeHead(302, { location: `http://child.fixture.test:${port}/child` });
+    } else if (req.url === "/child") {
+      res.writeHead(302, { location: `http://other.test:${port}/finish` });
+    } else res.writeHead(200, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  const response = await fetch(base + pathFor("/start"), {
+    headers: { cookie: "site=private; aetheris_tt=1; aetheris_tt_pref=old; aetheris_tt_gone=old" },
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(response.headers.getSetCookie().map(value => value.split(";")[0]), [
+    "aetheris_tt_pref=fresh", "aetheris_tt_gone=", "aetheris_tt_family=shared",
+    "aetheris_tt_narrow=stage", "aetheris_tt_short=1", "aetheris_tt_short=",
+  ]);
+  await (await fetch(base + pathFor("/independent"))).text();
+  assert.deepEqual(seen, [
+    ["/start", ["gone=old", "pref=old"]],
+    ["/stage/one", ["family=shared", "narrow=stage", "pref=fresh", "short=1"]],
+    ["/stage-two", ["family=shared", "pref=fresh"]],
+    ["/child", ["family=shared"]], ["/finish", []], ["/independent", []],
+  ]);
 });
 
-test("the isolated TikTok frame only accepts its own bounded status messages", () => {
-  const listeners = {};
+test("redirect cookies respect default paths, Secure and the setting host", () => {
+  const changes = new RedirectCookies();
+  changes.record([
+    "pref=fresh; Secure; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    "foreign=x; Domain=.other.test; Path=/", "suffix=x; Domain=.test; Path=/",
+  ], new URL("https://fixture.test/area/start"));
+  const header = href => changes.apply("kept=1", new URL(href));
+  assert.equal(header("https://fixture.test/area/next"), "kept=1; pref=fresh");
+  assert.equal(header("http://fixture.test/area/next"), "kept=1");
+  assert.equal(header("https://fixture.test/elsewhere"), "kept=1");
+  assert.equal(header("https://other.test/area/next"), "kept=1");
+});
+
+test("redirect replacements and deletions respect paths and prefer more specific cookies", () => {
+  const changes = new RedirectCookies();
+  const source = new URL("https://fixture.test/login/start");
+  const header = path => changes.apply("sid=initial", new URL(path, source));
+  changes.record(["sid=step; Path=/login"], source);
+  assert.equal(header("/feed"), "sid=initial");
+  assert.equal(header("/login/check"), "sid=step");
+  changes.record(["sid=; Max-Age=0; Path=/login"], source);
+  assert.equal(header("/feed"), "sid=initial");
+  assert.equal(header("/login/check"), "");
+  changes.record(["sid=root; Path=/", "sid=step; Path=/login"], source);
+  assert.equal(header("/login/check"), "sid=step; sid=root");
+  assert.equal(header("/feed"), "sid=root");
+  assert.equal(header("https://other.test/login"), "");
+});
+
+test("query responses stay out of CDN caches while the gateway reuses JS by full URL", async t => {
+  const hits = [];
+  const { base, pathFor } = await gatewayFixture(t, (req, res) => {
+    hits.push(req.url);
+    for (const key of ["cache-control", "cdn-cache-control", "cloudflare-cdn-cache-control", "surrogate-control"])
+      res.setHeader(key, "public, max-age=3600");
+    res.setHeader("expires", "Thu, 01 Jan 2037 00:00:00 GMT");
+    if (req.headers.range) {
+      res.writeHead(206, { "content-type": "video/mp4", "content-range": "bytes 1-2/4" });
+      res.end("bc");
+    } else if (req.url === "/sniff") {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end("a\0b");
+    } else {
+      res.writeHead(200, { "content-type": "application/javascript" });
+      res.end(JSON.stringify(req.url));
+    }
+  });
+  async function get(path, options) {
+    const response = await fetch(base + path, options);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("cdn-cache-control"), "no-store");
+    for (const key of ["expires", "cloudflare-cdn-cache-control", "surrogate-control"])
+      assert.equal(response.headers.has(key), false);
+    return response;
+  }
+  const js = pathFor("/bundle.js?v=1");
+  assert.equal(await (await get(js)).json(), "/bundle.js?v=1");
+  const cached = await get(js + "&referer=" + encodeURIComponent("http://fixture.test/elsewhere"));
+  assert.equal(cached.headers.get("x-tt-cache"), "hit");
+  assert.equal(await cached.json(), "/bundle.js?v=1");
+  assert.equal(await (await get(pathFor("/bundle.js?v=2"))).json(), "/bundle.js?v=2");
+  const range = await get(pathFor("/movie"), { headers: { range: "bytes=1-2" } });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers.get("content-range"), "bytes 1-2/4");
+  assert.equal(await range.text(), "bc");
+  assert.equal(await (await get(pathFor("/sniff"))).text(), "a\0b");
+  assert.deepEqual(hits, ["/bundle.js?v=1", "/bundle.js?v=2", "/movie", "/sniff"]);
+});
+
+// Run the injected hook against synthetic DOM events, cookies and media state.
+function clientFixture({ cookies = new Map(), BroadcastChannel, origin = "https://site.example" } = {}) {
+  const events = {}, timers = {};
+  let mutations;
+  class Document {
+    get cookie() { return [...cookies].map(([key, value]) => `${key}=${value}`).join("; "); }
+    set cookie(raw) {
+      const [key, value] = raw.split(";")[0].split("=");
+      if (raw.includes("Max-Age=0")) cookies.delete(key);
+      else cookies.set(key, value);
+    }
+    addEventListener(type, fn) { events[type] = fn; }
+    querySelector(selector) { return selector === "video" ? this.video : null; }
+  }
+  const location = new URL(origin + "/foryou");
+  const window = {
+    location, BroadcastChannel, __TT_TARGET__: "https://www.tiktok.com/foryou?lang=en",
+    addEventListener: (type, fn) => { events[type] = fn; },
+  };
+  window.parent = window;
+  const document = Object.assign(new Document(), { defaultView: window, readyState: "complete", body: { innerText: "" } });
+  vm.runInNewContext(site("js/tiktok-client.js"), {
+    window, location, document, Document, URL, navigator: {}, history: {}, XMLHttpRequest: class {},
+    MutationObserver: class { constructor(fn) { mutations = fn; } observe() {} },
+    setInterval: (fn, ms) => { timers[ms] = fn; },
+  });
+  return { window, document, timers, events, mutations };
+}
+
+function feedFixture() {
+  const timers = {};
   const storage = new Map();
-  const frame = { contentWindow: {}, src: "" };
+  const child = clientFixture({ origin: "https://site.example" });
+  const frame = { contentWindow: child.window, contentDocument: child.document };
   let reloads = 0;
+  child.window.location.reload = () => { reloads++; };
   Object.defineProperty(frame, "src", { get: () => "", set: () => { reloads++; } });
   const context = {
-    window: { TIKTOK_RELAY_ORIGIN: "https://t.example", addEventListener: (type, fn) => { listeners[type] = fn; } },
+    window: {},
     document: { getElementById: () => frame },
     sessionStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    location: { origin: "https://site.example" }, setInterval() {}, URL,
+    location: { origin: "https://site.example" }, setInterval: (fn, ms) => { timers[ms] = fn; }, URL,
   };
   const scripts = [...site("tiktok.html").matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)];
   vm.runInNewContext(scripts.at(-1)[1], context);
-  const event = { origin: "https://t.example", source: frame.contentWindow, data: { type: "aetheris:tiktok-status", feedReady: true, feedFailed: true } };
-  listeners.message({ ...event, origin: "https://evil.example" });
-  listeners.message({ ...event, source: {} });
-  assert.equal(reloads, 1);
-  listeners.message(event); listeners.message(event); listeners.message(event);
-  assert.equal(reloads, 3, "only two automatic retries are allowed");
+  return {
+    child, storage, tick: timers[3000],
+    get reloads() { return reloads; },
+  };
+}
+
+test("a pending same-origin feed retains its retry budget until video is ready", () => {
+  const feed = feedFixture();
+  const doc = feed.child.document;
+  function fail() {
+    doc.video = null;
+    doc.body.innerText = "Something went wrong";
+    feed.tick();
+  }
+  for (let i = 0; i < 4; i++) {
+    fail();
+    doc.readyState = "loading";
+    feed.tick();
+    doc.readyState = "complete";
+    doc.body.innerText = "";
+    feed.tick();
+    doc.video = { readyState: 1 };
+    feed.tick();
+  }
+  assert.equal(feed.reloads, 3, "initial navigation plus two retries");
+  assert.equal(feed.storage.get("tiktok-feed-retries"), "2");
+  doc.video.readyState = 2;
+  feed.tick();
+  assert.equal(feed.storage.has("tiktok-feed-retries"), false);
+  fail();
+  assert.equal(feed.reloads, 4, "a later failure can retry again");
+});
+
+test("the marker survives another tab closing and is restored on back navigation", () => {
+  const cookies = new Map(), channels = new Set();
+  class BroadcastChannel {
+    constructor() { channels.add(this); }
+    postMessage(data) {
+      for (const peer of channels) if (peer !== this) peer.onmessage({ data });
+    }
+    close() { channels.delete(this); }
+  }
+  const first = clientFixture({ cookies, BroadcastChannel });
+  const second = clientFixture({ cookies, BroadcastChannel });
+  second.events.pagehide({ persisted: false });
+  assert.equal(cookies.get(TIKTOK_NAV_COOKIE), "1");
+  first.events.pagehide({ persisted: true });
+  assert.equal(cookies.has(TIKTOK_NAV_COOKIE), false);
+  assert.equal(channels.size, 0);
+  first.events.pageshow({ persisted: true });
+  assert.equal(cookies.get(TIKTOK_NAV_COOKIE), "1");
+  assert.equal(first.document.cookie, "", "the hook keeps the marker private");
+  cookies.clear();
+  first.events.visibilitychange();
+  assert.equal(cookies.get(TIKTOK_NAV_COOKIE), "1");
+  cookies.clear();
+  first.events.submit({ target: { action: "/search", getAttribute: () => "/search" } });
+  assert.equal(cookies.get(TIKTOK_NAV_COOKIE), "1");
 });
 
 test("the gateway only claims its /tiktok subtree", () => {
@@ -194,6 +410,26 @@ test("root-relative assets stay inside the gateway subtree", () => {
     rewriteRootRelativeAttributes('src="/tiktok/tt?url=x"'),
     'src="/tiktok/tt?url=x"',
   );
+});
+
+test("the client observer keeps server-prefixed assets on the masked route", () => {
+  const { mutations, window } = clientFixture();
+  for (const [tag, attr, path] of [
+    ["link", "href", "/app.css"], ["img", "src", "/image.png"], ["video", "src", "/clip.mp4?v=1"],
+  ]) {
+    const html = rewriteRootRelativeAttributes(`<${tag} ${attr}="${path}">`);
+    const value = html.split('"')[1];
+    const node = { nodeType: 1, tagName: tag.toUpperCase(), getAttribute: () => value };
+    let writes = 0;
+    Object.defineProperty(node, attr, { get: () => value, set: () => { writes++; } });
+    mutations([{ addedNodes: [node] }]);
+    assert.equal(writes, 0, `do not restart ${tag} loads`);
+    assert.equal(node[attr], "/tiktok" + path);
+    assert.equal(window.__ttProxify(node[attr]), node[attr]);
+  }
+  const base = rewriteAbsoluteUrls("https://sf16.ttwstatic.com/static/", window.__TT_TARGET__);
+  const chunk = new URL(window.__ttProxify(base + "app.js"), window.location);
+  assert.equal(chunk.searchParams.get("url"), "https://sf16.ttwstatic.com/static/app.js");
 });
 
 test("HTML injection loads the client from /tiktok and sets the upstream target", () => {

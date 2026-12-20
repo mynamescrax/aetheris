@@ -12,6 +12,9 @@
   // Playable copies of the current game, best first (aetheris, gnmath, …).
   var attempts = [];
   var attemptindex = 0;
+  // Catalog merges can insert a copy before the one already playing.
+  var tried = new Set();
+  var waitingforsource = false;
   // Bumped on every attempt so a slow failure from a previous source cannot
   // swap the game the player is already watching.
   var attempttoken = 0;
@@ -99,11 +102,18 @@
   // Merged catalog records carry every provider that has this game. Fall back
   // to the flat fields for entries loaded from a pre-merge cache.
   function itemsources(entry) {
+    if (!entry) return [];
     var list = [];
-    if (entry && Array.isArray(entry.sources))
+    if (Array.isArray(entry.sources)) {
+      // A repaired bookmark and the local copy can resolve to the same file.
+      var seen = new Set();
       list = entry.sources.filter(function (source) {
-        return !!sourceurl(source);
+        var url = sourceurl(source);
+        if (!url || seen.has(url)) return false;
+        seen.add(url);
+        return true;
       });
+    }
     if (!list.length) {
       var flat = {
         name: entry.source || "aetheris",
@@ -197,9 +207,12 @@
       retry.textContent = "Try again";
       retry.addEventListener("click", function () {
         if (opts && opts.reload) {
-          // one-shot promises (the catalog loader) can't retry in place —
-          // the same rejection would just re-render. a reload re-runs them.
+          // A failed loader script cannot refetch the catalog in place.
           location.reload();
+          return;
+        }
+        if (!item || !attempts.length) {
+          retrycatalog();
           return;
         }
         // Rebuild the backend transport before retrying: the previous failure
@@ -211,6 +224,9 @@
         backend = null;
         // Start over at the best source instead of retrying the one that was
         // already exhausted.
+        tried.clear();
+        if (!appid && typeof window.gamesretryfailed === "function")
+          window.gamesretryfailed();
         attemptindex = 0;
         attempt();
       });
@@ -294,10 +310,9 @@
     if (srcsource && srctitle) {
       return (
         games.find(function (g) {
-          return (
-            g.source === srcsource &&
-            slugify(g.title || g.name || "") === srctitle
-          );
+          if (slugify(g.title || g.name || "") !== srctitle) return false;
+          return g.source === srcsource || (Array.isArray(g.sources) &&
+            g.sources.some(function (source) { return source.name === srcsource; }));
         }) || null
       );
     }
@@ -389,23 +404,21 @@
   // to start), so a card can gain provider copies later. Re-read the card from
   // the current list and extend the swap cycle without restarting the frame.
   function refreshsources() {
-    if (!started) return;
+    if (!started || !item) return;
     var fresh = finditem();
-    var next = fresh ? itemsources(fresh) : [];
-    if (!next.length) return;
-    var current = attempts[attemptindex];
-    var currenturl = sourceurl(current);
-    item = fresh;
-    attempts = next;
-    var index = -1;
-    if (currenturl)
-      for (var i = 0; i < attempts.length; i++)
-        if (sourceurl(attempts[i]) === currenturl) {
-          index = i;
-          break;
-        }
-    attemptindex = index === -1 ? 0 : index;
-    updateswapbutton();
+    var next = itemsources(fresh);
+    if (next.length) {
+      var currenturl = sourceurl(attempts[attemptindex]);
+      if (item !== fresh) setupfavoritebutton(fresh);
+      item = fresh;
+      attempts = next;
+      var index = attempts.findIndex(function (source) {
+        return sourceurl(source) === currenturl;
+      });
+      attemptindex = index === -1 ? 0 : index;
+      updateswapbutton();
+    }
+    if (waitingforsource) tryanother();
   }
   window.addEventListener("gamesupdated", refreshsources);
   window.addEventListener("gamesloaded", refreshsources);
@@ -428,8 +441,16 @@
     refreshsources();
     var failed = attempts[attemptindex];
     if (failed) console.warn("Game source failed:", failed.name, reason);
-    if (attemptindex + 1 < attempts.length) {
-      attemptindex++;
+    tryanother(failed);
+  }
+
+  function tryanother(failed) {
+    var next = attempts.findIndex(function (source) {
+      var url = sourceurl(source);
+      return url && !tried.has(url);
+    });
+    if (next !== -1) {
+      attemptindex = next;
       attempt(
         (failed ? sourcelabel(failed.name) + " did not load. " : "") +
           "Trying " +
@@ -438,16 +459,23 @@
       );
       return;
     }
+    waitingforsource = true;
+    if (!appid && window.gamesLoading) {
+      message("This source did not load. Checking the remaining catalogs…");
+      return;
+    }
     message(
       "This " +
         (appid ? "app" : "game") +
-        " did not load from any source. Try again, or pick another source with the swap button.",
+        " did not load from any source. Try again." +
+        (attempts.length > 1 ? " You can also use the swap button." : ""),
       true,
     );
   }
 
   async function attempt(note) {
     if (!item) return;
+    waitingforsource = false;
     var container = document.getElementById("game-frame");
     if (!container) {
       console.error("no #game-frame found");
@@ -461,6 +489,7 @@
       return;
     }
 
+    tried.add(url);
     var token = ++attempttoken;
     var failed = false;
     function stale() {
@@ -781,6 +810,19 @@
     return true;
   }
 
+  function retrycatalog() {
+    var reload = appid ? window.loadappsdata : window.gamesretryfailed;
+    if (typeof reload !== "function") {
+      location.reload();
+      return;
+    }
+    started = false;
+    message("Retrying the catalog…");
+    if (appid) window.appsready = reload();
+    else reload(true);
+    watchcatalogs();
+  }
+
   // Watch the catalogs that are still merging in. The loader publishes each
   // source as it arrives (and the player's promise resolves with the first
   // one), so a deep link to a provider game may arrive a moment later.
@@ -789,6 +831,11 @@
     var ticks = 0;
     var poll = null;
     function notfound() {
+      var unavailable = appid
+        ? window.appsLoadError
+        : window.gamesLoadErrors && window.gamesLoadErrors.length;
+      if (unavailable)
+        return "The catalog could not be fully loaded. Check your connection and try again.";
       return (
         "This " +
         (appid ? "app" : "game") +
@@ -812,9 +859,8 @@
         stop();
         return;
       }
-      // Every catalog has settled and the item is still not here: no amount
-      // of waiting will help. (The library's retry button can reload them.)
-      if (appid ? window.appsloaded : window.gamesloaded) {
+      // The initial load can already have settled when retrying missing providers.
+      if (appid ? window.appsloaded : window.gamesloaded && !window.gamesLoading) {
         stop();
         if (!started) message(notfound(), true);
       }

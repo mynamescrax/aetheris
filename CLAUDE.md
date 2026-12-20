@@ -67,10 +67,9 @@ PM2; Caddy uses the repo's `Caddyfile` as `/etc/caddy/Caddyfile`.
   and the prefix prevents name collisions; don't switch the path back to
   `/tiktok` or masked root pages lose the jar. The injected client does the
   same renaming for `document.cookie` writes.
-- Set TIKTOK_RELAY_HOST and TIKTOK_EMBEDDERS for a dedicated TikTok origin;
-  Caddy/DNS must match. Without this, legacy same-origin behavior still exposes
-  the site's localStorage to TikTok JS. The frame status bridge validates origin
-  and source; keep account/site routes unavailable on the relay hostname.
+- TikTok runs same-origin under `/tiktok` on whichever host or mirror the
+  visitor is using (no dedicated subdomain), so mirrors keep working if
+  `aetheris.win` is blocked.
 - Rewritten JS/CSS is cached in memory for 10 minutes (32 MB cap, `X-TT-Cache:
   hit` on hits). Keep the key as the upstream URL; the rewritten body depends
   on that URL, not on the page that requested it.

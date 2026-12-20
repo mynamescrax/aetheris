@@ -112,21 +112,19 @@
     window.addEventListener("resize", resizeGame);
     window.addEventListener("DOMContentLoaded", () => {
       resizeGame();
-      const ruffle = window.RufflePlayer?.newest() || window.RufflePlayer?.createPlayer();
+      const ruffle = window.RufflePlayer?.newest?.();
       if (ruffle && container) {
         const player = ruffle.createPlayer();
         player.style.width = "100%";
         player.style.height = "100%";
         player.style.background = "black";
         container.appendChild(player);
-        player.load("$1");
+        player.load("https://cdn.jsdelivr.net/gh/selenite-cc/flasharchive@187e8105c2afdd4dc1c49d36c840e933bef695dc/Henry%20Stickmin%20-%20Escaping%20the%20Prison.swf");
       } else {
         container.textContent = "Ruffle failed to load."; 
       }
     });
   </script>
-    <param name="movie" value="https://cdn.jsdelivr.net/gh/selenite-cc/flasharchive@187e8105c2afdd4dc1c49d36c840e933bef695dc/Henry%20Stickmin%20-%20Escaping%20the%20Prison.swf">
-    <embed src="https://cdn.jsdelivr.net/gh/selenite-cc/flasharchive@187e8105c2afdd4dc1c49d36c840e933bef695dc/Henry%20Stickmin%20-%20Escaping%20the%20Prison.swf" width="100%" height="100%">
 </body>
 </html>
 ]]></Content>

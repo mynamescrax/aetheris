@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createRelayLimiter } from "../lib/relay-limiter.js";
-import { rawClientIp } from "../lib/client-ip.js";
+import { createBunnyForwarder, rawClientIp } from "../lib/client-ip.js";
 
 function connection() {
   return { request: new EventEmitter(), response: new EventEmitter() };
@@ -61,4 +61,36 @@ test("raw relay IPs trust only the local proxy's validated forwarded headers", (
   assert.equal(ip("127.0.0.1", "172.71.0.1", "not-an-ip"), "172.71.0.1");
   assert.equal(ip("::1", "192.0.2.1, ::ffff:192.0.2.2"), "192.0.2.2");
   assert.equal(ip("127.0.0.1", "not-an-ip"), "127.0.0.1");
+});
+
+test("mirror visitor IPs require the local proxy and a current verified edge list", async () => {
+  let now = 0, calls = 0;
+  const forward = createBunnyForwarder(async url => {
+    calls++;
+    return Response.json([url.endsWith("/ipv6") ? "2001:db8::1" : "192.0.2.1"]);
+  }, () => now);
+  const ip = (peer, visitor, host = "even-vista.b-cdn.net", remoteAddress = "127.0.0.1") => {
+    const req = {
+      socket: { remoteAddress },
+      headers: {
+        host: "144.91.64.65", "x-aetheris-delivery": "bunny", "cdn-host": host,
+        "x-real-ip": visitor, "x-forwarded-for": peer, "cf-connecting-ip": "198.51.100.200",
+      },
+    };
+    forward(req);
+    return rawClientIp(req);
+  };
+  assert.equal(ip("192.0.2.1", "203.0.113.1"), "192.0.2.1");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ip("192.0.2.1", "203.0.113.1"), "203.0.113.1");
+  assert.equal(ip("::ffff:192.0.2.1", "203.0.113.2"), "203.0.113.2");
+  assert.equal(ip("2001:db8::1", "2001:db8::2"), "2001:db8::2");
+  // Any pull zone behind a verified Bunny edge gets real visitor IP attribution.
+  assert.equal(ip("192.0.2.1", "203.0.113.3", "fresh-byod.b-cdn.net"), "203.0.113.3");
+  assert.equal(ip("192.0.2.2", "203.0.113.1"), "192.0.2.2");
+  assert.equal(ip("192.0.2.1", "invalid"), "192.0.2.1");
+  assert.equal(ip("192.0.2.1", "203.0.113.1", undefined, "203.0.113.5"), "203.0.113.5");
+  assert.equal(calls, 2);
+  now += 24 * 3600_000;
+  assert.equal(ip("192.0.2.1", "203.0.113.1"), "192.0.2.1");
 });

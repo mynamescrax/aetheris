@@ -27,7 +27,6 @@ function registersw() {
 }
 
 async function installServiceWorker() {
-  var hadController = !!navigator.serviceWorker.controller;
   var reg = await navigator.serviceWorker.register(SW_PATH, {
     scope: "/",
     updateViaCache: "none",
@@ -43,13 +42,6 @@ async function installServiceWorker() {
     });
   });
 
-  navigator.serviceWorker.addEventListener("controllerchange", function () {
-    // First activation used to reload the shell AND its iframe and could
-    // erase a search/draft or restart a game. Never interrupt the user.
-    if (hadController) window.dispatchEvent(new Event("aetheris-update-ready"));
-    hadController = true;
-  });
-
   function check() {
     reg.update().catch(function () {});
   }
@@ -59,6 +51,24 @@ async function installServiceWorker() {
   });
 
   return reg;
+}
+
+// Registration runs inside the shell's content frame. Window events don't bubble
+// to its parent, and a reload here would interrupt the user's game or draft.
+if (window.isSecureContext && navigator.serviceWorker) {
+  var lastWorker = navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", function () {
+    var worker = navigator.serviceWorker.controller;
+    if (!worker || worker === lastWorker) return;
+    var update = !!lastWorker;
+    lastWorker = worker;
+    if (!update) return;
+    window.dispatchEvent(new Event("aetheris-update-ready"));
+    try {
+      if (window.parent !== window)
+        window.parent.dispatchEvent(new Event("aetheris-update-ready"));
+    } catch (_) { /* a cross-origin embed has no site shell */ }
+  });
 }
 
 registersw();

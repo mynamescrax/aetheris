@@ -102,6 +102,10 @@ test("movie relay handles real HTTP bodies, ranges and redirect validation", asy
       res.writeHead(200, {
         "content-type": "text/html",
         "content-encoding": "gzip",
+        "cache-control": "public, max-age=3600",
+        "cdn-cache-control": "public, max-age=3600",
+        "age": "10",
+        "accept-ranges": "bytes",
       });
       res.end("not gzip");
     } else if (req.url === "/big-html") {
@@ -514,8 +518,34 @@ test("movie relay handles real HTTP bodies, ranges and redirect validation", asy
       const result = await app.inject(path("/bad-compression"));
       assert.equal(result.statusCode, 502);
       assert.ok(result.body.toLowerCase().includes("decode"));
+      assert.equal(result.headers["cache-control"], "no-store");
+      assert.equal(result.headers["cdn-cache-control"], "no-store");
+      assert.equal(result.headers.age, undefined);
+      assert.equal(result.headers["accept-ranges"], undefined);
     },
   );
+  await t.test("generated watch-page failures signal the tagged frame only", async () => {
+    for (const tail of ["/bad-compression", "/big-html", "/partial-playlist-incomplete", "/private"]) {
+      const res = await app.inject({
+        url: path(tail).replace("/movie-proxy?", "/movie-proxy/v2?") + "&attempt=tv-123",
+        headers: { "sec-fetch-dest": "iframe" },
+      });
+      assert.equal(res.statusCode, tail === "/private" ? 403 : 502, tail);
+      assert.equal(res.headers["cache-control"], "no-store", tail);
+      assert.equal(res.headers["content-range"], undefined);
+      assert.equal(res.headers["content-encoding"], undefined);
+      assert.equal(Number(res.headers["content-length"]), res.rawPayload.length);
+      assert.match(res.body, /aetheris-movie-page-error.*"aid":"tv-123"/, tail);
+    }
+    for (const [dest, aid] of [["script", "tv-123"], ["iframe", "invalid!"]]) {
+      const res = await app.inject({
+        url: path("/bad-compression") + "&attempt=" + aid,
+        headers: { "sec-fetch-dest": dest },
+      });
+      assert.equal(res.statusCode, 502);
+      assert.doesNotMatch(res.body, /aetheris-movie-page-error/);
+    }
+  });
   await t.test(
     "oversized HTML documents are rejected before rewriting",
     async () => {
@@ -953,7 +983,9 @@ test("movie relay retries throttled media once and caches flixer version.json", 
 });
 
 test("movie relay caches media bodies and answers repeat failures locally", async (t) => {
-  const hits = { seg: 0, mislabeled: 0, storm: 0, slow: 0 };
+  const hits = { seg: 0, mislabeled: 0, storm: 0, slow: 0, compressed: 0 };
+  const segment = Buffer.alloc(244400, 7);
+  let interruptedBytes = 0;
   let validations = 0;
   let finishLarge;
   const largeTail = new Promise((resolve) => { finishLarge = resolve; });
@@ -983,6 +1015,10 @@ test("movie relay caches media bodies and answers repeat failures locally", asyn
       res.write(Buffer.alloc(1024, 1));
       await new Promise((resolve) => setTimeout(resolve, 300));
       res.end(Buffer.alloc(1024, 2));
+    } else if (req.url === "/compressed.ts") {
+      hits.compressed++;
+      res.writeHead(200, { "content-type": "video/mp2t", "content-encoding": "gzip" });
+      res.end(zlib.gzipSync(segment));
     } else if (req.url === "/large.mp4") {
       res.writeHead(200, { "content-type": "video/mp4" });
       res.write(Buffer.alloc(1024, 1));
@@ -996,6 +1032,16 @@ test("movie relay caches media bodies and answers repeat failures locally", asyn
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const port = upstream.address().port;
   const app = Fastify();
+  app.addHook("onRequest", async (req, reply) => {
+    if (!req.headers["x-disconnect"]) return;
+    // End the viewer's connection after the first decoded write, while the
+    // complete compressed response is already in the decoder.
+    reply.raw.write = (chunk) => {
+      interruptedBytes = chunk.length;
+      reply.raw.destroy();
+      return false;
+    };
+  });
   registerMovieRelay(app, {
     resolveTarget: async (raw) => {
       validations++;
@@ -1074,6 +1120,19 @@ test("movie relay caches media bodies and answers repeat failures locally", asyn
       "the second request must be served from the shared fetch",
     );
     assert.equal(hits.slow, 1);
+  });
+
+  await t.test("a disconnect during decoding never publishes the prefix to another viewer", async () => {
+    const url = path("/compressed.ts");
+    await assert.rejects(app.inject({ url, headers: { "x-disconnect": "1" } }));
+    assert.ok(interruptedBytes > 0 && interruptedBytes < segment.length);
+    const full = await app.inject(url);
+    assert.equal(hits.compressed, 2);
+    assert.equal(full.headers["x-movie-cache"], undefined);
+    assert.deepEqual(full.rawPayload, segment);
+    const repeat = await app.inject(url);
+    assert.equal(repeat.headers["x-movie-cache"], "hit");
+    assert.deepEqual(repeat.rawPayload, segment);
   });
 
   await t.test("oversized chunked media streams before the upstream finishes", async () => {

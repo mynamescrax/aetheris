@@ -70,6 +70,7 @@
         <p>Lay-flat notebooks, writing paper, and illustrated postcards.</p>
         <button id="enter" class="catalog-btn" type="button">Browse catalog</button>
       </section>
+      <p id="load-error" role="status" hidden></p>
       <button id="retry" type="button" hidden>Retry loading</button>
     </main>
     <script>
@@ -82,11 +83,12 @@
 
         var enter = document.getElementById("enter");
         var retry = document.getElementById("retry");
+        var error = document.getElementById("load-error");
         var current = document.querySelector('meta[name="visit-challenge"]').content;
         var cdnKey = "fieldmark-cdn-visit";
         var loading = false;
 
-        async function requestShell(material) {
+        async function requestShell(material, signal) {
           var separator = material.indexOf(".");
           var challenge = separator < 0 ? material : material.slice(0, separator);
           var digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(challenge));
@@ -94,10 +96,7 @@
             return byte.toString(16).padStart(2, "0");
           }).join("");
           var url = "./catalog/view";
-          var options = {
-            redirect: "error",
-            signal: AbortSignal.timeout(10000),
-          };
+          var options = { redirect: "error", signal: signal };
           if (separator < 0) options.headers = { "X-Catalog-Token": proof };
           else url += "/" + material.slice(separator + 1) + "/" + proof;
           var response = await fetch(url, options);
@@ -113,9 +112,18 @@
           loading = true;
           enter.disabled = true;
           retry.disabled = true;
+          error.hidden = true;
           var html;
           var material = current;
+          var timeout;
+          var failure = "Could not load the page. Check your connection and try again.";
           try {
+            if (!window.isSecureContext || !window.crypto || !crypto.subtle || !window.AbortController) {
+              failure = "Open this page over HTTPS in an up-to-date browser.";
+              throw new Error(failure);
+            }
+            var controller = new AbortController();
+            timeout = setTimeout(function () { controller.abort(); }, 10000);
             if (current.includes(".")) {
               try {
                 var previous = localStorage.getItem(cdnKey);
@@ -123,10 +131,19 @@
                   material = previous;
               } catch (_) {}
             }
-            var response = await requestShell(material);
+            var response = await requestShell(material, controller.signal);
             if (response.status === 403 && material !== current) {
               material = current;
-              response = await requestShell(material);
+              response = await requestShell(material, controller.signal);
+            }
+            // Two open tabs, a server restart or a lost cookie can invalidate a visit.
+            if (response.status === 403) {
+              failure = "Your session could not be refreshed. Allow first-party cookies, then retry.";
+              var visit = await fetch("./", { cache: "no-store", redirect: "error", signal: controller.signal });
+              if (!visit.ok) throw new Error(failure);
+              var page = new DOMParser().parseFromString(await visit.text(), "text/html");
+              current = material = page.querySelector('meta[name="visit-challenge"]').content;
+              response = await requestShell(material, controller.signal);
             }
             if (!response.ok || !response.headers.get("content-type")?.includes("text/html"))
               throw new Error("Page unavailable");
@@ -134,9 +151,13 @@
           } catch (_) {
             loading = false;
             enter.disabled = false;
+            error.textContent = failure;
+            error.hidden = false;
             retry.hidden = false;
             retry.disabled = false;
             return;
+          } finally {
+            clearTimeout(timeout);
           }
           try {
             localStorage.setItem(key, "1");

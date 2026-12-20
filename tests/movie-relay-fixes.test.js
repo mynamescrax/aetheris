@@ -9,6 +9,14 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
   const seen = [];
   const workerAttempts = new Map();
   const playlist = "#EXTM3U\n#EXTINF:8.0,\nseg1.ts\n";
+  const playlists = new Map([
+    ["/audio", "audio/mpegurl"],
+    ["/legacy", "audio/x-mpegURL; charset=UTF-8"],
+    ["/binary.m3u8", "application/octet-stream"],
+    ["/m3u8.php", "text/plain"],
+    ["/binary", "application/octet-stream"],
+    ["/plain", "text/plain"],
+  ]);
   const largeTs = Buffer.alloc(4 * 1024 * 1024 + 4096);
   for (let i = 0; i < largeTs.length; i += 188) largeTs[i] = 0x47;
   largeTs.write("tail-marker", largeTs.length - 11);
@@ -34,6 +42,43 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
       res.end(
         '<!doctype html><html><head></head><body><img src="/poster.png"></body></html>',
       );
+    } else if (req.url === "/api/m3u8") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ status: "pending" }));
+    } else if (playlists.has(req.url)) {
+      const ranged = !!req.headers.range;
+      res.writeHead(ranged ? 206 : 200, {
+        "content-type": playlists.get(req.url),
+        "accept-ranges": "bytes",
+        ...(ranged ? { "content-range": `bytes 0-10/${playlist.length}` } : {}),
+        ...(req.url === "/binary" ? { "content-encoding": "gzip" } : {}),
+      });
+      const body = ranged ? playlist.slice(0, 11) : playlist;
+      if (req.url === "/binary") return res.end(zlib.gzipSync(body));
+      res.write(body.slice(0, 2));
+      setImmediate(() => res.end(body.slice(2)));
+    } else if (req.url.startsWith("/partial-")) {
+      const end = playlist.length - 1;
+      const suffix = !req.headers.range && req.url === "/partial-plain";
+      let range = null;
+      if (req.headers.range) range = `bytes 0-10/${playlist.length}`;
+      else if (suffix) range = `bytes 11-${end}/${playlist.length}`;
+      else if (req.url === "/partial-short") range = `bytes 0-${end}/${playlist.length}`;
+      res.writeHead(206, {
+        "content-type": "text/plain",
+        ...(range ? { "content-range": range } : {}),
+        "cache-control": "public, max-age=1200",
+      });
+      res.end(suffix ? playlist.slice(11) : playlist.slice(0, 11));
+    } else if (req.url === "/subtitle.vtt") {
+      res.writeHead(200, { "content-type": "text/vtt" });
+      res.end("WEBVTT\n\n00:00.000 --> 00:01.500\nHello\n");
+    } else if (req.url === "/m3u8/file.mp4") {
+      res.writeHead(req.headers.range ? 206 : 200, {
+        "content-type": "video/mp4",
+        "content-range": "bytes 1-4/10",
+      });
+      res.end(Buffer.from([1, 2, 3, 4]));
     } else if (req.url === "/ranged.m3u8" || req.url === "/ranged-ext") {
       res.writeHead(req.headers.range ? 206 : 200, {
         "content-type": "application/vnd.apple.mpegurl",
@@ -168,6 +213,84 @@ test("movie relay handles Bunny origins, WebKit playlist ranges, broken media ho
     assert.equal(attempts.length, 2, "206 playlist retries once without Range");
     assert.ok(attempts[0].headers.range);
     assert.equal(attempts[1].headers.range, undefined);
+  });
+
+  await t.test("playlist aliases avoid short WebKit probes without changing JSON responses", async () => {
+    seen.length = 0;
+    const headers = { range: "bytes=0-1" };
+    const result = await app.inject({ url: path("/m3u8.php"), headers });
+    assert.match(result.body, /\/movie-proxy\?url=.*seg1\.ts/);
+    const api = await app.inject({ url: path("/api/m3u8"), headers });
+    assert.match(api.headers["content-type"], /^application\/json/);
+    assert.deepEqual(api.json(), { status: "pending" });
+    assert.deepEqual(seen.map(r => r.headers.range), [undefined, undefined]);
+  });
+
+  await t.test("HLS types and decoded signatures take precedence over media hints and cache", async () => {
+    for (const tail of playlists.keys()) {
+      const url = path(tail).replace("/movie-proxy?", "/movie-proxy/v2?");
+      for (let i = 0; i < 2; i++) {
+        const res = await app.inject(url);
+        assert.equal(res.statusCode, 200, tail);
+        assert.equal(res.headers["content-type"], "application/vnd.apple.mpegurl", tail);
+        assert.equal(res.headers["x-movie-cache"], undefined, tail);
+        assert.equal(res.headers["accept-ranges"], undefined, tail);
+        assert.equal(res.headers["content-encoding"], undefined, tail);
+        assert.match(res.headers["cache-control"], /no-store/);
+        const segment = new URL(res.body.trim().split("\n").at(-1), "https://relay.test");
+        assert.equal(segment.pathname, "/movie-proxy/v2", tail);
+        assert.equal(segment.searchParams.get("url"), `http://relay-fixture.test:${port}/seg1.ts`);
+      }
+    }
+  });
+
+  await t.test("body-detected partial playlists retry only safe reads once", async () => {
+    for (const tail of ["/plain", "/binary", "/partial-plain"]) {
+      seen.length = 0;
+      const res = await app.inject({
+        url: path(tail),
+        headers: { range: "bytes=0-10" },
+      });
+      assert.deepEqual(seen.map((r) => r.headers.range), ["bytes=0-10", undefined], tail);
+      assert.equal(res.headers["content-range"], undefined);
+      assert.equal(res.headers["accept-ranges"], undefined);
+      assert.match(res.headers["cache-control"], /no-store/);
+      if (tail === "/partial-plain") {
+        assert.equal(res.statusCode, 502);
+        assert.match(res.body, /incomplete HLS/);
+      } else {
+        assert.equal(res.statusCode, 200);
+        assert.match(res.body, /\/movie-proxy\?url=.*seg1\.ts/);
+        assert.equal(Number(res.headers["content-length"]), res.rawPayload.length);
+      }
+    }
+    for (const tail of ["/partial-short", "/partial-unknown"]) {
+      const res = await app.inject(path(tail));
+      assert.equal(res.statusCode, 502, tail);
+      assert.match(res.body, /incomplete HLS/);
+    }
+    seen.length = 0;
+    const post = await app.inject({
+      method: "POST",
+      url: path("/plain"),
+      headers: { range: "bytes=0-10" },
+    });
+    assert.equal(post.statusCode, 502);
+    assert.equal(seen.length, 1);
+  });
+
+  await t.test("media ranges survive playlist directories and partial 200s stay out of cache", async () => {
+    const url = path("/m3u8/file.mp4");
+    const media = await app.inject({ url, headers: { range: "bytes=1-4" } });
+    assert.equal(media.statusCode, 206);
+    assert.equal(media.headers["content-range"], "bytes 1-4/10");
+    for (let i = 0; i < 2; i++) {
+      const partial = await app.inject(url);
+      assert.equal(partial.statusCode, 200);
+      assert.equal(partial.headers["x-movie-cache"], undefined);
+    }
+    const subtitle = await app.inject(path("/subtitle.vtt"));
+    assert.equal(subtitle.headers["content-type"], "text/vtt");
   });
 
   await t.test("placeholder-segment host fails fast so players use their fallback", async () => {

@@ -72,6 +72,12 @@ Deployment installs the validated Caddyfile with the app's `PORT` baked in,
 then checks the release through local Caddy with that hostname and TLS certificate.
 For a manual Caddy install on a non-default port, set `AETHERIS_PORT` in Caddy's environment.
 
+The pull-zone origin needs WebSocket support and must honor origin cache directives.
+Requests with query strings use private or non-storable responses on that origin.
+Visitor IPs are accepted behind a verified Bunny edge.
+The app refreshes Bunny's published IP lists on demand every 12 hours. Until the
+first successful refresh, or after 24 hours without one, limits use the edge IP.
+
 Failures after activation restore the previous PM2 configuration, active-release
 pointer and Caddyfile. Pending storage journals are recovered while the app is
 stopped, before older code restarts. `CADDY_CONFIG` can override the default
@@ -95,11 +101,18 @@ pnpm bench:backend # offline rate-limiter, chat cursor and metadata-cache benchm
 pnpm bench:storage # local JSON storage throughput, disk reads and event-loop delay
 ```
 
-The default Wisp tests exercise local routing and worker recovery. Run
+The default Wisp tests exercise local routing and worker recovery. Two missed
+local health checks pause new sessions on a worker until it recovers. Run
 `WISP_NETWORK_TESTS=1 node --test tests/wisp-engine.test.js` to also check public
-TCP egress, or start the Checks workflow manually. The browser save regression
-runs in CI; locally, with Python Playwright and Chromium installed, run
-`python tests/browser/save_cleanup.py`.
+TCP egress, or start the Checks workflow manually. The browser checks run in
+CI. Locally, with Python Playwright, Chromium and WebKit installed, run:
+
+```sh
+python tests/browser/save_cleanup.py
+python tests/browser/save_merge.py
+python tests/browser/ui_recovery.py
+python tests/browser/proxy_recovery.py
+```
 
 The backend benchmark compares the optimized hot paths with their previous
 full-scan implementations. It uses synthetic data and a local fetch fixture;

@@ -5,7 +5,7 @@
 
 import { exec }             from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
-import { connect }          from "node:net";
+import { isIPv6 }           from "node:net";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify }        from "node:util";
@@ -64,17 +64,23 @@ function num(value, fallback, min = 1, max = Number.MAX_SAFE_INTEGER) {
     : fallback;
 }
 
+const appHost = (process.env.DEPLOY_HEALTH_HOST || "aetheris.win").trim().toLowerCase();
+const localHost = process.env.FALLBACK_HOST || "127.0.0.1";
+const localPort = num(process.env.FALLBACK_PORT || process.env.PORT, 8080, 1, 65535);
+// .env.example uses seconds (8); older installations pass milliseconds (8000).
+const timeout = num(process.env.TIMEOUT, 8, 1, 120_000);
 const CONFIG = {
+  appHost,
   domains: (process.env.DOMAINS || [
-    "https://aetheris.win",
+    `https://${appHost}`,
     "https://crax.lol",
     "https://hosting.crax.lol",
   ].join(",")).split(",").map(s => s.trim()).filter(Boolean),
 
-  fallbackHost:   process.env.FALLBACK_HOST     || "127.0.0.1",
-  fallbackPort:   num(process.env.FALLBACK_PORT, 8080, 1, 65535),
+  localBase:      `http://${isIPv6(localHost) ? `[${localHost}]` : localHost}:${localPort}`,
+  localTimeoutMs: 3000,
   intervalMs:     num(process.env.CHECK_INTERVAL, 60) * 1000,
-  timeoutMs:      num(process.env.TIMEOUT, 8000),
+  timeoutMs:      timeout <= 60 ? timeout * 1000 : timeout,
   // interpolated into shell commands, so restrict it to a plain pm2 name
   appService:     /^[\w.-]+$/.test(process.env.APP_SERVICE || "")
     ? process.env.APP_SERVICE
@@ -148,32 +154,25 @@ async function systemdActive(name) {
   return ok && out === "active";
 }
 
-function tcpReachable(host, port, timeoutMs = 3000) {
-  return new Promise(resolve => {
-    const sock = connect({ host, port }, () => { sock.destroy(); resolve(true); });
-    sock.setTimeout(timeoutMs);
-    sock.on("error",   () => resolve(false));
-    sock.on("timeout", () => { sock.destroy(); resolve(false); });
-  });
+export async function httpCheck(url, timeoutMs, localJson = false) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const res = await fetch(url, { signal, redirect: localJson ? "manual" : "follow" });
+    if (localJson && res.status === 200)
+      return { ok: true, status: res.status, data: await res.json() };
+    res.body?.cancel().catch(() => {});
+    return { ok: res.ok, status: res.status };
+  } catch (err) {
+    return { ok: false, error: signal.aborted ? "TIMEOUT" : err.message };
+  }
 }
 
-function httpCheck(url, timeoutMs) {
-  return new Promise(resolve => {
-    const ctrl  = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    fetch(url, { signal: ctrl.signal, redirect: "follow" })
-      .then(res => {
-        clearTimeout(timer);
-        // release the connection without waiting for GC
-        if (res.body) res.body.cancel().catch(() => {});
-        resolve({ ok: res.status < 500, status: res.status });
-      })
-      .catch(err => {
-        clearTimeout(timer);
-        const msg = err.name === "AbortError" ? "TIMEOUT" : err.message;
-        resolve({ ok: false, error: msg });
-      });
-  });
+export function wispSummary(status) {
+  if (!status?.engine || !Array.isArray(status.workers)) return "Worker status unavailable";
+  if (status.wanted !== "wispurr") return status.engine;
+  const up = status.workers.filter(w => w?.up === true).length;
+  const total = status.workers.length;
+  return `${status.engine} (${up}/${total} workers up${!up || up < total ? ", degraded" : ""})`;
 }
 
 function sleep(ms) {
@@ -211,7 +210,7 @@ async function alertDown(url, reason) {
   await sendWebhook({
     embeds: [{
       title:       "🔴 Site Down",
-      description: `**${url}** is unreachable.`,
+      description: `**${url}** failed its availability check.`,
       color:       0xe74c3c,
       fields: [
         // Discord rejects the whole embed if a field exceeds 1024 chars
@@ -270,6 +269,13 @@ async function sendReport() {
     reports.push({ url, ...snapshotWindow(s, nowMs) });
   }
 
+  // Worker degradation is actionable even when the site and fallback still work.
+  let wisp;
+  if (reports.some(r => new URL(r.url).hostname === CONFIG.appHost)) {
+    const status = await httpCheck(`${CONFIG.localBase}/wisp-status`, CONFIG.localTimeoutMs, true);
+    wisp = wispSummary(status.data);
+  }
+
   for (const r of reports) {
     const totalChecks  = r.totalChecks;
     const downChecks   = totalChecks - r.upChecks;
@@ -288,6 +294,7 @@ async function sendReport() {
             value:  isUp ? "🟢 UP" : "🔴 DOWN",
             inline: true,
           },
+          ...(new URL(r.url).hostname === CONFIG.appHost ? [{ name: "Wisp", value: wisp }] : []),
           {
             name:   `Uptime (window)`,
             value:  `${uptimePct.toFixed(2)}%`,
@@ -318,24 +325,41 @@ async function sendReport() {
 
 // --- recovery ---
 
-let lastRecoveryAt = 0;
+export function createRecoveryCheck(config, recover) {
+  let lastRecoveryAt = -Infinity;
+  let allDownLastCheck = false;
+  // Report 4xx failures, but a denial or rate limit is no reason to restart.
+  const outage = r => !r.ok && (r.status == null || r.status >= 500);
+  return async results => {
+    const app = results.filter(r => new URL(r.url).hostname === config.appHost);
+    const allDown = app.length > 0 && results.every(outage);
+    const persistent = allDown && allDownLastCheck;
+    allDownLastCheck = allDown;
+    if (!app.length || !app.every(outage)) return;
 
-async function recover(fallbackReachable) {
-  if (deployInProgress(CONFIG.appDir)) {
-    log("Recovery skipped — deploy lock is held.");
-    return;
-  }
-  if (Date.now() - lastRecoveryAt < CONFIG.recoveryCooldownMs) {
-    log(
-      `Recovery skipped — last action was ${Math.round((Date.now() - lastRecoveryAt) / 1000)}s ago (cooldown ${CONFIG.recoveryCooldownMs / 1000}s).`,
-    );
-    return;
-  }
-  lastRecoveryAt = Date.now();
-  const type = fallbackReachable ? "POSSIBLE_CADDY" : "POSSIBLE_APP";
-  log(`Recovery triggered — type: ${type}, fallback reachable: ${fallbackReachable}`);
+    // The other sites can serve static pages while Node is hung. Confirm the
+    // app over HTTP; a TCP handshake alone can succeed with a stuck event loop.
+    const local = await httpCheck(`${config.localBase}/healthz`, config.localTimeoutMs, true);
+    if (local.status >= 300 && local.status < 500) return;
+    const healthy = local.data?.ok === true;
+    if (healthy && !persistent) return;
 
-  if (type === "POSSIBLE_CADDY") {
+    if (deployInProgress(config.appDir)) {
+      log("Recovery skipped — deploy lock is held.");
+      return;
+    }
+    if (Date.now() - lastRecoveryAt < config.recoveryCooldownMs) {
+      log("Recovery skipped — cooldown is active.");
+      return;
+    }
+    lastRecoveryAt = Date.now();
+    await recover(healthy ? "caddy" : "app");
+  };
+}
+
+async function recover(type) {
+  log(`Recovery triggered for ${type}`);
+  if (type === "caddy") {
     log("Running: systemctl reload caddy");
     const reload = await run("systemctl reload caddy");
     log(`caddy reload result: ${reload.ok ? "ok" : "FAILED — " + reload.out}`);
@@ -404,6 +428,7 @@ const state = new Map(
 // --- checks ---
 
 let ticking = false;
+const checkRecovery = createRecoveryCheck(CONFIG, recover);
 
 async function tick() {
   // a slow tick (timeouts + recovery) must not overlap the next one
@@ -456,15 +481,7 @@ async function tickinner() {
     }
   }
 
-  // Only recover when every domain is down. A partial outage means Caddy and
-  // the app are serving, and a global restart would hit the healthy domains.
-  if (failed.length > 0 && failed.length === CONFIG.domains.length) {
-    const fallbackReachable = await tcpReachable(CONFIG.fallbackHost, CONFIG.fallbackPort);
-    log(`Fallback (port ${CONFIG.fallbackPort}) reachable: ${fallbackReachable}`);
-    await recover(fallbackReachable);
-  } else if (failed.length > 0) {
-    log(`Partial outage — ${failed.length}/${CONFIG.domains.length} domain(s) down, others healthy. Skipping global recovery.`);
-  }
+  await checkRecovery(results);
 }
 
 // --- start ---

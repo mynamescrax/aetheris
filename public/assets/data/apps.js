@@ -1,5 +1,4 @@
 window.apps = window.apps || [];
-window.appsloaded = false;
 
 function freshappurl(url) {
   var fresh = new URL(url, window.location.href);
@@ -8,6 +7,7 @@ function freshappurl(url) {
 }
 
 async function loadappsdata() {
+  window.appsloaded = false;
   var timer;
   try {
     var controller = new AbortController();
@@ -21,9 +21,14 @@ async function loadappsdata() {
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
     var data = await res.json();
-    if (Array.isArray(data)) {
-      window.apps = data;
-    }
+    if (!Array.isArray(data)) throw new Error("Unexpected app catalog format");
+    var list = data.filter(function (app) {
+      return app && app.id != null &&
+        Aetheris.httpUrl(app.href || app.url || app.html || app.iframe);
+    });
+    if (!list.length) throw new Error("No playable apps in catalog");
+    window.apps = list;
+    window.appsLoadError = false;
   } catch (e) {
     window.appsLoadError = true;
     console.error("Failed to load apps data:", e);

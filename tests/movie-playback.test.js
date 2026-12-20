@@ -15,7 +15,18 @@ function harness() {
         (listeners[name] ||= []).push(fn);
       },
     },
-    player: { contentWindow: {}, src: "" },
+    player: {
+      contentWindow: {},
+      cloneNode() { return { ...this, contentWindow: null }; },
+      replaceWith(next) {
+        this.contentWindow = null;
+        next.contentWindow = {};
+      },
+      focus() {
+        state.document.activeElement = this;
+        listeners.blur[0]();
+      },
+    },
     playerStatus: { textContent: "", classList: { add() {}, remove() {} } },
     hint: { textContent: "" }, source: { value: "0" },
     currentItem: { type: "movie", id: 550 }, currentEpisode: null,
@@ -27,7 +38,7 @@ function harness() {
     clearTimeout(id) { timers.delete(id); },
   };
   const ctx = vm.createContext(state);
-  vm.runInContext(fs.readFileSync(new URL("../public/js/movie-sources.js", import.meta.url), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(new URL("../public/js/movie-sources.js.v2.js", import.meta.url), "utf8"), ctx);
   // Open the provider the movies UI treats as the default.
   state.source.value = String(ctx.MOVIES_SOURCES.findIndex((p) => p.default === true));
   const source = fs.readFileSync(new URL("../public/js/movies-ui.js", import.meta.url), "utf8");
@@ -36,9 +47,9 @@ function harness() {
   assert.ok(start >= 0 && end > start);
   vm.runInContext(source.slice(start, end), ctx);
   ctx.setIframe();
-  function message(state, extra = {}) {
+  function message(state, extra = {}, sender = ctx.player.contentWindow) {
     for (const fn of listeners.message || [])
-      fn({ source: ctx.player.contentWindow, data: { type: "aetheris-movie-playback", state, ...extra } });
+      fn({ source: sender, data: { type: "aetheris-movie-playback", state, ...extra } });
   }
   function pageError(status, attempt = ctx.attempt) {
     for (const fn of listeners.message || [])
@@ -78,6 +89,34 @@ test("metadata does not permanently disable startup recovery", () => {
   tick();
   assert.equal(ctx.attempt.index, 1);
   assert.ok(beacons.some(b => b.ev === "startup-stall"));
+});
+
+test("late playback from a previous source cannot confirm or cancel recovery for its fallback", () => {
+  const { ctx, message, tick, timers } = harness();
+  const outgoing = ctx.player.contentWindow;
+  tick();
+  const watchdog = ctx.playerTimer;
+  message("playing", {}, outgoing);
+  message("ready", {}, { parent: outgoing });
+  assert.equal(ctx.attempt.playing, false);
+  assert.equal(ctx.attempt.ready, false);
+  assert.equal(ctx.Aetheris.storage.getItem("movieSourceId"), undefined);
+  assert.ok(timers.has(watchdog));
+
+  message("playing", {}, { parent: ctx.player.contentWindow });
+  assert.equal(ctx.attempt.playing, true);
+  assert.equal(ctx.Aetheris.storage.getItem("movieSourceId"), "2embed");
+  assert.equal(timers.size, 0);
+});
+
+test("restoring player focus during fallback does not count as a new click", () => {
+  const { ctx, pageError, timers } = harness();
+  ctx.player.focus();
+  pageError(404);
+  for (const timer of timers.values()) if (timer.ms === 0) timer.fn();
+  assert.equal(ctx.document.activeElement, ctx.player);
+  assert.equal(ctx.attempt.interacted, false);
+  assert.equal(timers.get(ctx.playerTimer).ms, ctx.WATCHDOG_MS);
 });
 
 test("a paused ready player waits for a tap instead of counting idle time as failure", () => {

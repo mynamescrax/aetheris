@@ -107,21 +107,19 @@
     window.addEventListener("resize", resizeGame);
     window.addEventListener("DOMContentLoaded", () => {
       resizeGame();
-      const ruffle = window.RufflePlayer?.newest() || window.RufflePlayer?.createPlayer();
+      const ruffle = window.RufflePlayer?.newest?.();
       if (ruffle && container) {
         const player = ruffle.createPlayer();
         player.style.width = "100%";
         player.style.height = "100%";
         player.style.background = "black";
         container.appendChild(player);
-        player.load("$1");
+        player.load("https://cdn.jsdelivr.net/gh/Stinkalistic/Flash-games@main/535370_CF2_NG.swf");
       } else {
         container.textContent = "Ruffle failed to load."; 
       }
     });
   </script>
-    <param name="movie" value="https://cdn.jsdelivr.net/gh/Stinkalistic/Flash-games@main/535370_CF2_NG.swf">
-    <embed src="https://cdn.jsdelivr.net/gh/Stinkalistic/Flash-games@main/535370_CF2_NG.swf" width="100%" height="100%">
 </body>
 </html>
 ]]></Content>

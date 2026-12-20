@@ -379,9 +379,12 @@ async function loadmsgs() {
   var requestKey = convo + ":" + version;
   if (messagesLoadingFor === requestKey) return;
   messagesLoadingFor = requestKey;
+  var controller = new AbortController();
+  var timeout = setTimeout(function () { controller.abort(); }, 10000);
   try {
     var r = await fetch(convopath(convo) + "?after=" + lastmsgtime, {
       headers: authheaders(token),
+      signal: controller.signal,
     });
     var msgs = await r.json();
     if (
@@ -436,6 +439,7 @@ async function loadmsgs() {
     if (membershipchanged && !firstload && isgroupkey(convo)) refreshpresence();
   } catch (_) {
   } finally {
+    clearTimeout(timeout);
     if (messagesLoadingFor === requestKey) messagesLoadingFor = "";
   }
 }

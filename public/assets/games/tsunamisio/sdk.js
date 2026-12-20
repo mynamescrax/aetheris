@@ -1,114 +1,14 @@
 // SDK Production Version - Uses hardcoded configuration
 // Designed to work with index.html
 
-// Spoof the URL that Unity's Application.absoluteURL reads.
-// Only needed when running on a third-party domain — on aetheris.win
-// the game files are served locally so no spoof is needed.
-(function() {
-    const currentHost = window.location.hostname;
-    const isOurDomain = currentHost === 'aetheris.win' ||
-                        currentHost === 'www.aetheris.win' ||
-                        currentHost === 'aetheris.win' ||
-                        currentHost === 'www.aetheris.win' ||
-                        currentHost === 'localhost' ||
-                        currentHost === '127.0.0.1';
-
-    if (isOurDomain) {
-        console.log('[SDK] On primary domain, skipping URL spoof.');
-        return;
-    }
-
-    const fakeOrigin = 'https://tsunamis.io';
-    const realPath = window.location.pathname;
-    const realSearch = window.location.search;
-    const realHash = window.location.hash;
-    const fakeHref = fakeOrigin + realPath + realSearch + realHash;
-
-    // Patch document.URL (Unity's Application.absoluteURL uses this)
-    try {
-        Object.defineProperty(document, 'URL', {
-            get: function() { return fakeHref; },
-            configurable: true
-        });
-    } catch(e) {}
-
-    // Patch document.documentURI (fallback Unity may use)
-    try {
-        Object.defineProperty(document, 'documentURI', {
-            get: function() { return fakeHref; },
-            configurable: true
-        });
-    } catch(e) {}
-
-    // Patch document.baseURI
-    try {
-        Object.defineProperty(document, 'baseURI', {
-            get: function() { return fakeHref; },
-            configurable: true
-        });
-    } catch(e) {}
-
-    // Patch document.location to return fake values
-    try {
-        Object.defineProperty(document, 'location', {
-            get: function() {
-                return {
-                    href: fakeHref,
-                    origin: fakeOrigin,
-                    hostname: 'tsunamis.io',
-                    host: 'tsunamis.io',
-                    protocol: 'https:',
-                    port: '',
-                    pathname: realPath,
-                    search: realSearch,
-                    hash: realHash,
-                    toString: function() { return fakeHref; }
-                };
-            },
-            configurable: true
-        });
-    } catch(e) {}
-
-    try {
-        window.location.toString = function() { return fakeHref; };
-    } catch(e) {}
-
-    console.log('[SDK] URL spoofed to tsunamis.io for third-party host:', currentHost);
-})();
-
-// Proxy patch: redirect all tsunamis.io requests through our server
+// Build and StreamingAssets are local to this document on every site host.
 (function() {
 	const PROXY_MAP = {
 		'https://files.tsunamis.io':   '/tsunamis/files',
-		'https://fra-1.tsunamis.io':   '/tsunamis/fra-1',
-		'https://fra-2.tsunamis.io':   '/tsunamis/fra-2',
-		'https://fra-3.tsunamis.io':   '/tsunamis/fra-3',
-		'https://fra-4.tsunamis.io':   '/tsunamis/fra-4',
-		'https://fra-5.tsunamis.io':   '/tsunamis/fra-5',
 		'https://usa-1.tsunamis.io':   '/tsunamis/usa-1',
 		'https://usa-2.tsunamis.io':   '/tsunamis/usa-2',
 		'https://usa-3.tsunamis.io':   '/tsunamis/usa-3',
-		'https://usa-4.tsunamis.io':   '/tsunamis/usa-4',
-		'https://usa-5.tsunamis.io':   '/tsunamis/usa-5',
-		'https://asia-1.tsunamis.io':  '/tsunamis/asia-1',
-		'https://asia-2.tsunamis.io':  '/tsunamis/asia-2',
-		'https://asia-3.tsunamis.io':  '/tsunamis/asia-3',
-		'https://asia-4.tsunamis.io':  '/tsunamis/asia-4',
-		'https://asia-5.tsunamis.io':  '/tsunamis/asia-5',
 	};
-
-	// On third-party domains the URL spoof makes Unity build absolute URLs against
-	// https://tsunamis.io for StreamingAssets — we need to proxy those too so they
-	// hit /tsunamis/root on balf-games.ink which forwards to the correct local path.
-	// On balf-games.ink there is no spoof so Unity uses relative paths — no entry needed.
-	const currentHost = window.location.hostname;
-	const isOurDomain = currentHost === 'aetheris.win' ||
-	                    currentHost === 'www.aetheris.win' ||
-	                    currentHost === 'localhost' ||
-	                    currentHost === '127.0.0.1';
-	if (!isOurDomain) {
-		PROXY_MAP['https://tsunamis.io'] = '/tsunamis/root';
-	}
 
 	// WebSocket proxy map - routes game server WSS through wsproxy
 	const WS_SERVERS = [

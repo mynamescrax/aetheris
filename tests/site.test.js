@@ -26,6 +26,12 @@ test("proxy engine URLs carry a version so a cached bundle can't outlive a deplo
     source,
     /\/v\/r\/api\.js\?v=" \+ PROXY_ENGINE_VERSION/,
   );
+  const version = source.match(/var PROXY_ENGINE_VERSION = "([\d.]+)"/)[1];
+  for (const page of ["search", "cheats"]) {
+    const html = fs.readFileSync(new URL(`../public/${page}.html`, import.meta.url), "utf8");
+    for (const path of ["/v/c/core.js", "/v/r/api.js"])
+      assert.ok(html.includes(`src="${path}?v=${version}"`), `${page}: ${path}`);
+  }
 });
 
 test("YouTube page origins are routed around epoxy's HTTP/2 header limit", () => {
@@ -60,6 +66,31 @@ test("YouTube page origins are routed around epoxy's HTTP/2 header limit", () =>
   ]) {
     assert.equal(context.hosts.test(host), false, `${host} must stay put`);
   }
+});
+
+test("Search refresh retries startup and remounts the current page after a transport reset", async () => {
+  const html = fs.readFileSync(new URL("../public/search.html", import.meta.url), "utf8");
+  const calls = [];
+  let active = { config: { codec: { decode: decodeURIComponent } } };
+  const c = {
+    URL, URLSearchParams, location: new URL("https://site.test/search.html"),
+    aetherisProxy: { getController: async () => active },
+    addEventListener() {}, document: { getElementById: () => ({ addEventListener() {} }) },
+  };
+  c.window = c;
+  vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], c);
+  c.gourl = (url, fromHistory) => calls.push([url, fromHistory]);
+  c.lasturl = "https://site.example/";
+  await c.toolbarrefresh();
+  const prefix = "/~/sj/tab/frame/";
+  const current = "https://site.example/next?query=test";
+  const href = c.location.origin + prefix + encodeURIComponent(current) + "?%24io=internal#section";
+  c.backend = active;
+  c.currentframe = { prefix, element: { contentWindow: { location: { href } } }, reload() { calls.push("reload"); } };
+  await c.toolbarrefresh();
+  active = {};
+  await c.toolbarrefresh();
+  assert.deepEqual(calls, [[c.lasturl, true], "reload", [current + "#section", true]]);
 });
 
 test("a rewritten proxied body never keeps a stale content-length", async () => {
@@ -460,6 +491,56 @@ function loadswRuntime(userAgent, adspoofSource, events = {}) {
   vm.runInNewContext(source, context);
   return context;
 }
+
+test("an unavailable worker or lost virtual route fails just the frame, without entering recovery", async () => {
+  const events = {};
+  const sw = loadswRuntime("Fixture", undefined, events);
+  await sw.settingsrestored;
+  sw.adblockenabled = false;
+  sw.setTimeout = fn => queueMicrotask(fn);
+  const proxyUrl = "https://aetheris.test/~/sj/tab/frame/" + encodeURIComponent("https://site.example/");
+  function request(url, mode, destination) {
+    let response;
+    events.fetch({
+      request: { url, method: "GET", mode, destination },
+      respondWith(value) { response = value; }, waitUntil() {},
+    });
+    return response;
+  }
+  async function checkFrame(response, status) {
+    assert.equal(response.status, status);
+    assert.equal(response.headers.has("location"), false);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const html = await response.text();
+    assert.match(html, /<meta name="aetheris-error" content="proxy">/);
+    assert.doesNotMatch(html, /AetherisCache|\/recover/);
+  }
+  for (const failure of ["import", "registration", "exception", "closed frame"]) {
+    sw.ensurecontrollerloaded = () => failure !== "import";
+    sw.$scramjetController = {
+      shouldRoute: () => failure !== "registration",
+      async route() {
+        if (failure === "exception") throw new Error("interrupted");
+        return new Response("Internal Service Worker Error: No frame found for request", { status: 500 });
+      },
+    };
+    const status = failure === "closed frame" ? 500 : 503;
+    await checkFrame(await request(proxyUrl, "navigate", "iframe"), status);
+    const script = await request(proxyUrl, "cors", "script");
+    assert.equal(script.status, status);
+    assert.match(script.headers.get("content-type"), /^text\/plain/);
+    assert.equal(script.headers.has("location"), false);
+  }
+  sw.fetch = async () => { throw new Error("offline"); };
+  const game = "https://aetheris.test/assets/games/test.html";
+  await checkFrame(await request(game, "cors", ""), 503);
+  sw.caches.open = async () => { throw new Error("unavailable"); };
+  await checkFrame(await request(game, "navigate", "iframe"), 503);
+  for (const path of ["/recover", "/recover.html", "/sw-recover"])
+    await checkFrame(await request("https://aetheris.test" + path, "navigate", "iframe"), 503);
+  const recovery = await request("https://aetheris.test/recover", "navigate", "document");
+  assert.match(await recovery.text(), /AetherisCache\.reset\(\)/);
+});
 
 test("proxy repairs empty module destinations and retries only transient module GETs", async () => {
   const sw = loadswRuntime("Fixture");

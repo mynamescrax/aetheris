@@ -3,14 +3,12 @@
 	const PROXY_MAP = {
 		'https://files.stealnow.io':  '/proxy/stealnow-files',
 		'https://usa-1.stealnow.io':  '/proxy/stealnow-usa-1',
-		'https://dev-usa-1.stealnow.io': '/proxy/stealnow-dev-usa-1',
 		'https://stealnow.io':        '/proxy/stealnow',
 	};
 
 	// WebSocket proxy map - routes game server WSS through wsproxy
 	const WS_SERVERS = [
 		'usa-1.stealnow.io',
-		'dev-usa-1.stealnow.io',
 	];
 
 	function patchUrl(url) {

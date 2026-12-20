@@ -15,7 +15,10 @@
   var attachments = [];
   var chatModels = [];
   var defaultModel = "";
-  var modelsLoaded = false;
+  var modelRequest = null;
+  var modelRetryTimer = null;
+  var modelRetryAt = 0;
+  var chatRetryAt = 0;
   var busying = false;
   var maxAttachments = 3;
   var maxFileBytes = 4 * 1024 * 1024;
@@ -71,7 +74,7 @@
   function normalizeModels(list) {
     return list
       .map(function (item) {
-        var id = String((item && item.id) || item || "");
+        var id = typeof item === "string" ? item : item && item.id;
         var provider = providerFor(
           id,
           item && (item.owned_by || item.provider),
@@ -79,7 +82,7 @@
         return { id: id, provider: provider.name, mark: provider.mark };
       })
       .filter(function (item) {
-        return item.id;
+        return typeof item.id === "string" && item.id.trim();
       })
       .sort(function (a, b) {
         var providerOrderA = providers.findIndex(function (p) {
@@ -128,10 +131,11 @@
   }
 
   function updateTrigger(trigger, model) {
+    trigger.setAttribute("aria-haspopup", model ? "dialog" : "false");
     if (!model) {
-      trigger.querySelector("strong").textContent = "No models";
+      trigger.querySelector("strong").textContent = "Retry models";
       trigger.querySelector("small").textContent = "";
-      trigger.title = "No models available";
+      trigger.title = "Retry loading AI models";
       return;
     }
     var oldIcon = trigger.querySelector(".ai-provider-icon");
@@ -180,11 +184,7 @@
     if (!filtered.length) {
       var empty = document.createElement("div");
       empty.className = "ai-model-empty";
-      empty.textContent = !chatModels.length
-        ? modelsLoaded
-          ? "No models available"
-          : "Loading models…"
-        : "No models match that";
+      empty.textContent = "No models match that";
       modelList.appendChild(empty);
       return;
     }
@@ -220,6 +220,7 @@
   }
 
   function openModelMenu() {
+    if (!chatModels.length) return loadModels();
     var wasOpen = !modelMenu.hidden;
     closeModelMenus();
     if (wasOpen) return;
@@ -244,7 +245,7 @@
     // A configured default only fills in when the provider list is missing one.
     if (!chatModels.length && defaultModel)
       chatModels = normalizeModels([{ id: defaultModel }]);
-    modelsLoaded = true;
+    if (!chatModels.length) throw new Error("No AI models are available right now.");
 
     var selectedChat = defaultModel
       ? findModel(chatModels, defaultModel)
@@ -254,25 +255,62 @@
     renderModelList("");
   }
 
-  function loadModels() {
-    // Token is needed when AI_REQUIRE_LOGIN=true.
-    fetch("/api/ai/models", { headers: apiHeaders() })
-      .then(function (response) {
-        if (!response.ok)
-          throw new Error(
-            "Could not load AI models (" + response.status + ").",
-          );
-        return response.json();
-      })
-      .then(function (data) {
-        if (!data || !data.ok)
-          throw new Error((data && data.error) || "Could not load AI models.");
-        defaultModel = data.default_model || "";
-        applyModels(data.data || []);
-      })
-      .catch(function (error) {
-        setErr(error.message);
+  function retryDeadline(response) {
+    var value = response.headers.get("Retry-After");
+    if (!value) return 0;
+    var deadline = /^\d+$/.test(value)
+      ? Date.now() + Number(value) * 1000
+      : Date.parse(value);
+    return Number.isFinite(deadline) ? deadline : 0;
+  }
+
+  function retryMessage(deadline) {
+    var seconds = Math.ceil((deadline - Date.now()) / 1000);
+    return seconds > 0 ? "AI is busy. Try again in " + seconds + "s." : "";
+  }
+
+  async function loadModels(retried) {
+    if (modelRequest || chatModels.length) return;
+    var wait = retryMessage(modelRetryAt);
+    if (wait) return setErr(wait);
+    clearTimeout(modelRetryTimer);
+    var controller = new AbortController();
+    modelRequest = controller;
+    var timeout = setTimeout(function () { controller.abort(); }, 20000);
+    modelTrigger.disabled = true;
+    modelTrigger.querySelector("strong").textContent = "Loading models…";
+    setErr("");
+    syncActionButtons();
+    try {
+      var response = await fetch("/api/ai/models", {
+        headers: apiHeaders(),
+        signal: controller.signal,
       });
+      if (!response.ok) modelRetryAt = retryDeadline(response);
+      var data = await response.json().catch(function () { return null; });
+      if (response.status === 401) throw new Error("Sign in to Chat to use AI.");
+      if (!response.ok || !data || !data.ok)
+        throw new Error((data && data.error) || "Could not load AI models.");
+      defaultModel = typeof data.default_model === "string" ? data.default_model.trim() : "";
+      applyModels(Array.isArray(data.data) ? data.data : []);
+    } catch (error) {
+      updateTrigger(modelTrigger, null);
+      var message = response ? error.message : "Could not load AI models. Check your connection.";
+      if (controller.signal.aborted) message = "Loading AI models timed out.";
+      setErr(retryMessage(modelRetryAt) || message);
+      // Only the catalog GET can retry automatically, once per attempt.
+      var transient = !response || response.status === 429 || response.status >= 500;
+      if (!retried && !controller.signal.aborted && transient) {
+        var delay = Math.max(0, modelRetryAt - Date.now()) || 2000;
+        if (delay <= 2147483647)
+          modelRetryTimer = setTimeout(function () { loadModels(true); }, delay);
+      }
+    } finally {
+      clearTimeout(timeout);
+      modelRequest = null;
+      modelTrigger.disabled = false;
+      syncActionButtons();
+    }
   }
 
   function addMsg(role, text, images) {
@@ -324,7 +362,7 @@
   }
 
   function syncActionButtons() {
-    var chatReady = Boolean(chatInp.value.trim() || attachments.length);
+    var chatReady = !modelRequest && Boolean(chatInp.value.trim() || attachments.length);
     chatSend.disabled = busying || !chatReady;
     chatSend.classList.toggle("is-ready", chatReady && !busying);
   }
@@ -461,13 +499,9 @@
     var text = chatInp.value.trim();
     if ((!text && !attachments.length) || busying) return;
     var model = modelEl.value || defaultModel;
-    if (!model) {
-      setErr(
-        "No AI models are available right now. Please refresh in a moment.",
-        "chat",
-      );
-      return;
-    }
+    if (!model) return loadModels();
+    var wait = retryMessage(chatRetryAt);
+    if (wait) return setErr(wait);
     var pendingAttachments = attachments.slice();
     var messageContent = text;
     if (pendingAttachments.length) {
@@ -513,11 +547,13 @@
         signal: controller.signal,
       });
       if (!response.ok) {
+        chatRetryAt = retryDeadline(response);
         var errorData = await response.json().catch(function () {
           return {};
         });
         throw new Error(
-          errorData.error || "Request failed (" + response.status + ").",
+          retryMessage(chatRetryAt) || (errorData && errorData.error) ||
+            "Request failed (" + response.status + ").",
         );
       }
 
@@ -646,6 +682,10 @@
   }
 
   modelTrigger.addEventListener("click", openModelMenu);
+  window.addEventListener("pagehide", function () {
+    clearTimeout(modelRetryTimer);
+    if (modelRequest) modelRequest.abort();
+  });
   modelSearch.addEventListener("input", function () {
     renderModelList(modelSearch.value);
   });

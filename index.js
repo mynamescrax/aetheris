@@ -59,7 +59,8 @@ import {
   topcountries,
 } from "./lib/geo.js";
 import { websocketOriginAllowed } from "./lib/ws-origin.js";
-import { rawClientIp } from "./lib/client-ip.js";
+import { bunnyDelivery, publicHost } from "./lib/site-hosts.js";
+import { createBunnyForwarder, rawClientIp } from "./lib/client-ip.js";
 
 const _require = createRequire(import.meta.url);
 const epoxypath = dirname(_require.resolve("@mercuryworkshop/epoxy-transport"));
@@ -542,7 +543,11 @@ setInterval(() => {
 
 // --- fastify ---
 
+const forwardBunnyIp = createBunnyForwarder();
 function handleupgrade(req, socket, head) {
+  // Upgrades leave Node's HTTP error handler before the worker accepts the socket.
+  socket.once("error", () => socket.destroy());
+  forwardBunnyIp(req);
   // TikTok gateway relay (see lib/tiktok-gateway.js)
   if (upgradeTikTok(req, socket, head)) return;
 
@@ -706,6 +711,7 @@ const fastify = Fastify({
   serverFactory: (handler) =>
     createServer()
       .on("request", (req, res) => {
+        forwardBunnyIp(req);
         // iOS Safari blocks AudioContext.resume() in iframes without this
         res.setHeader("Permissions-Policy", "autoplay=*, fullscreen=*");
         // The gateway needs the raw body stream, Range passthrough and its own
@@ -831,7 +837,7 @@ function ratelimitfor(method, path) {
 
 const consumeRate = createRateLimiter();
 fastify.addHook("onRequest", async (req, reply) => {
-  const path = req.url.split("?")[0];
+  const path = req.routeOptions.url === "/api/ai/chat" ? req.routeOptions.url : req.url.split("?")[0];
   if (path.startsWith("/api/")) {
     reply.header("Cache-Control", "no-store");
     markpresence(req);
@@ -841,6 +847,20 @@ fastify.addHook("onRequest", async (req, reply) => {
 
   const ip = getclientip(req);
   const windowms = rule.windowMs || 60_000;
+  if (rule.group === "/api/ai/chat") {
+    // Reserve before buffering a large prompt. Busy requests spend no generation quota.
+    if (!acquireAiSlot(ip))
+      return reply.header("Retry-After", "1").code(429).send({
+        ok: false,
+        error: "Too many AI requests in flight. Try again in a moment.",
+      });
+    const bodyTimer = setTimeout(() => req.raw.destroy(), 60_000).unref();
+    req.raw.once("end", () => clearTimeout(bodyTimer));
+    reply.raw.once("close", () => {
+      clearTimeout(bodyTimer);
+      releaseAiSlot(ip);
+    });
+  }
   let ratekey = ip;
   if (rule.perAccount) {
     // key by resolved account, so garbage tokens share the IP bucket instead
@@ -880,6 +900,7 @@ fastify.get("/online", (req, reply) => {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
+    "CDN-Cache-Control": "no-store",
     Connection: "keep-alive",
     "X-Accel-Buffering": "no",
     "Access-Control-Allow-Origin": "*",
@@ -941,15 +962,6 @@ fastify.get("/wisp-status", (req, reply) => {
 });
 
 // Discovery for the public relay: what it is, where the docs are, and the limits it enforces.
-const SAFE_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i;
-function publicHost(req) {
-  if (bunnyDelivery(req)) {
-    const cdnHost = String(req.headers["cdn-host"] || "").trim();
-    if (SAFE_HOST.test(cdnHost)) return cdnHost;
-    return "aetheris.win";
-  }
-  return req.headers.host || "aetheris.win";
-}
 fastify.get("/eos-relay", (req, reply) => {
   reply.header("Cache-Control", "no-store").send({
     relay: "eos",
@@ -2366,10 +2378,13 @@ async function aiModelCatalog() {
       if (!res.ok) {
         const error = new Error(upstreamerror(data, res));
         error.status = res.status;
+        error.headers = res.headers;
         error.data = data;
         throw error;
       }
-      const models = (Array.isArray(data.data) ? data.data : []).filter((model) =>
+      if (!Array.isArray(data?.data) || !data.data.some(aiModelId))
+        throw new Error("The provider returned an invalid AI model list.");
+      const models = data.data.filter((model) =>
         AI_CHAT_MODELS.has(aiModelId(model)),
       );
       aiModelCache = {
@@ -2420,12 +2435,6 @@ fastify.post(
   { bodyLimit: 20 * 1024 * 1024 },
   async (req, reply) => {
     if (!(await aiallowed(req, reply))) return;
-    const clientip = getclientip(req);
-    if (!acquireAiSlot(clientip))
-      return reply.code(429).send({
-        ok: false,
-        error: "Too many AI requests in flight. Try again in a moment.",
-      });
     const abort = new AbortController();
     const stop = () => {
       if (!reply.raw.writableFinished) abort.abort();
@@ -2528,7 +2537,6 @@ fastify.post(
         sendUpstreamFailure(reply, e, "ai chat");
     } finally {
       reply.raw.removeListener("close", stop);
-      releaseAiSlot(clientip);
     }
   },
 );
@@ -2547,7 +2555,7 @@ fastify.get("/api/ai/models", async (req, reply) => {
     if (e && e.status)
       return sendUpstreamError(
         reply,
-        { status: e.status, headers: null },
+        { status: e.status, headers: e.headers },
         e.data || {},
         "ai models",
       );
@@ -2625,13 +2633,23 @@ fastify.get("/sw-recover", (_req, reply) =>
 fastify.addHook("onSend", async (req, reply, payload) => {
   const path = req.url.split("?")[0];
 
+  if (reply.statusCode >= 400) {
+    reply.header("Cache-Control", "no-store").header("CDN-Cache-Control", "no-store");
+    return payload;
+  }
+
   // Threaded games need an isolated top-level player, including its proxy frames.
   if (path === "/load.html" && new URL(req.url, "http://localhost").searchParams.get("isolated") === "1") {
     reply.header("Cross-Origin-Opener-Policy", "same-origin");
     reply.header("Cross-Origin-Embedder-Policy", "require-corp");
   }
 
-  if (path === "/v/w.js" || path === "/register-sw.js") {
+  // A path-only pull-zone cache would otherwise reuse one search, cover or script version.
+  if (bunnyDelivery(req) && req.url.includes("?")) {
+    reply.header("CDN-Cache-Control", "no-store");
+    const control = String(reply.getHeader("Cache-Control") || "");
+    if (!control.includes("no-store")) reply.header("Cache-Control", "private, no-cache");
+  } else if (path === "/v/w.js" || path === "/register-sw.js") {
     reply.header("Cache-Control", "no-store");
   } else if (path.startsWith("/assets/games/")) {
     // game builds are large (30MB+ Unity wasm) and rarely change. The page
@@ -2800,23 +2818,60 @@ fastify.get("/v/t1/index.js", (_req, reply) =>
   sendtransport(reply, epoxytransport()),
 );
 
-// libcurl-transport needs no patch; serving its entry point explicitly gives it
-// a cacheable .js URL instead of relying on the static mount for .mjs.
+// libcurl 2.0.5 pools Wisp sockets at module scope. Releasing the last client
+// must evict its connection synchronously, before another launch can reuse it.
+function releaseLibcurl(client, clients, connections) {
+  client.disposed = true;
+  if (!clients.delete(client)) return;
+  const session = client.session;
+  client.session = null;
+  client.ready = false;
+  const socket = connections[client.wisp];
+  if (socket && ![...clients].some(other => other.wisp === client.wisp)) {
+    delete connections[client.wisp];
+    socket.ws.close();
+  }
+  if (!session) return;
+  // curl schedules handle removal after its callbacks. Let those handles drain
+  // before freeing the WASM session and stopping its event loop.
+  function dispose() {
+    clearInterval(session.event_loop);
+    session.close();
+  }
+  if (!session.requests_list.length) return dispose();
+  const remove = session.remove_request_now.bind(session);
+  session.remove_request_now = handle => {
+    remove(handle);
+    if (!session.requests_list.length) dispose();
+  };
+}
+
 let libcurltransport = null;
 fastify.get("/v/t2/index.js", (_req, reply) => {
   if (!libcurltransport) {
-    libcurltransport = readFileSync(join(libcurlPath, "index.mjs"), "utf8");
+    let raw = readFileSync(join(libcurlPath, "index.mjs"), "utf8");
+    raw = patchsource(raw, "delete _wisp_connections[this.real_url];",
+      "if (_wisp_connections[this.real_url] === this.connection) delete _wisp_connections[this.real_url];",
+      "libcurl late socket close");
+    raw = patchsource(raw, "libcurl.set_websocket(this.wisp);",
+      "if (this.disposed) return; liveClients.add(this); libcurl.set_websocket(this.wisp);",
+      "libcurl session lifetime");
+    libcurltransport = raw + `\nconst liveClients = new Set();
+      ${releaseLibcurl.toString()}
+      LibcurlClient.prototype.close = function () {
+        releaseLibcurl(this, liveClients, libcurl.wisp.wisp_connections);
+      };`;
   }
   sendtransport(reply, libcurltransport);
 });
 
-// Scramjet 2.0.67-alpha.2 needs Object.hasOwn and BroadcastChannel, which
-// Safari only shipped in 15.4. The rest of the bundle runs on iPadOS 14.1+,
-// so shim both (no-ops on newer browsers).
+// The pinned engine calls these APIs before it can send a request on older Safari.
 const legacybrowsercompat =
   "(()=>{" +
   'if(typeof Object.hasOwn!=="function"){' +
   'Object.defineProperty(Object,"hasOwn",{value:function(o,p){return Object.prototype.hasOwnProperty.call(o,p)},writable:true,configurable:true})}' +
+  'if(typeof URL!=="undefined"&&typeof URL.canParse!=="function"){' +
+  'Object.defineProperty(URL,"canParse",{value:function(url,base){try{if(base===undefined)new URL(url);else new URL(url,base);return true}catch(e){return false}},writable:true,configurable:true})}' +
   'if(typeof BroadcastChannel==="undefined"){' +
   "var B=function(){};" +
   "B.prototype.postMessage=function(){};" +
@@ -3271,10 +3326,6 @@ function shellVisit(req) {
   return parseShellVisit(cookie?.[1]);
 }
 
-function bunnyDelivery(req) {
-  return req.headers.host === "144.91.64.65" && req.headers["x-aetheris-delivery"] === "bunny";
-}
-
 function shellChallenge(visitId) {
   return createHmac("sha256", shellKey).update("challenge:" + visitId).digest("hex");
 }
@@ -3326,7 +3377,8 @@ fastify.get("/v/w.js", (_req, reply) =>
     .sendFile("sw.js"),
 );
 fastify.get("/catalog/view", (req, reply) => {
-  const visit = req.headers["sec-fetch-site"] === "same-origin" && shellVisit(req);
+  const site = req.headers["sec-fetch-site"];
+  const visit = (site === "same-origin" || (site === undefined && sameOriginReferer(req))) && shellVisit(req);
   return serveShell(reply, visit, req.headers["x-catalog-token"]);
 });
 fastify.get("/catalog/view/:ticket/:proof", (req, reply) => {
@@ -3338,7 +3390,8 @@ function sameOriginReferer(req) {
   const raw = req.headers.referer;
   if (typeof raw !== "string" || !raw) return false;
   try {
-    return new URL(raw).host.toLowerCase() === publicHost(req).toLowerCase();
+    const protocol = bunnyDelivery(req) ? "https" : req.protocol;
+    return new URL(raw).origin === new URL(`${protocol}://${publicHost(req)}`).origin;
   } catch {
     return false;
   }
@@ -3351,7 +3404,11 @@ for (const page of ["/links.html", "/home.html", "/search.html", "/cheats.html",
       !!shellVisit(req) ||
       sameOriginReferer(req) ||
       (page === "/search.html" && Boolean(req.query?.q));
-    if (!allowed) return reply.header("Cache-Control", "no-store").redirect("/", 302);
+    if (!allowed)
+      return reply
+        .header("Cache-Control", "no-store")
+        .header("CDN-Cache-Control", "no-store")
+        .redirect("/#" + page.slice(1, -5), 302);
     return reply.sendFile(page.slice(1));
   });
 }
