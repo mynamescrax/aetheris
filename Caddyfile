@@ -107,7 +107,7 @@ http://127.0.0.1:9999 {
 	# handling and the authenticated /api/* routes.
 	@cors_preflight {
 		method OPTIONS
-		not host crax.lol hosting.crax.lol gpt.crax.lol hush.crax.lol
+		not host crax.lol hosting.crax.lol gpt.crax.lol hush.crax.lol capy.crax.lol
 		not path /api/*
 	}
 	handle @cors_preflight {
@@ -185,6 +185,12 @@ http://127.0.0.1:9999 {
 	@hush host hush.crax.lol
 	handle @hush {
 		reverse_proxy http://127.0.0.1:3005
+	}
+
+	# capy.crax.lol: Capy2Api
+	@capy host capy.crax.lol
+	handle @capy {
+		reverse_proxy http://127.0.0.1:9487
 	}
 }
 
