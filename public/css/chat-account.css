@@ -48,7 +48,7 @@
   margin-bottom: 10px;
 }
 .auth-help {
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   color: var(--text-muted);
   line-height: 1.6;
 }
@@ -65,6 +65,17 @@
   background: #d9c9ad;
   color: #1a1713;
   min-height: 44px;
+}
+.auth-card #auth-recover {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  box-shadow: none;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.auth-card #auth-recover:hover {
+  border-color: var(--border-strong);
+  color: var(--text-color);
 }
 .auth-card .abtn:disabled {
   opacity: 0.6;

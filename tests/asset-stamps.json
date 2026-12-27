@@ -1,15 +1,15 @@
 {
   "css/ai.css": {
-    "stamp": "20261007.1",
-    "hash": "9b7d587e77725d97"
+    "stamp": "20261227.1",
+    "hash": "4fba77e8b5d02448"
   },
   "css/cards.css": {
     "stamp": "20261115.2",
     "hash": "6498489c18adf80a"
   },
   "css/chat-account.css": {
-    "stamp": "20261210.1",
-    "hash": "0a3bbeeddaaec884"
+    "stamp": "20261221.1",
+    "hash": "f1f6412e7a1e6e78"
   },
   "css/chat-extras.css": {
     "stamp": "20261210.1",
@@ -20,12 +20,12 @@
     "hash": "7700c23d94b5b1d9"
   },
   "css/chat.css": {
-    "stamp": "20260907.1",
-    "hash": "236ab19ec1c1aefb"
+    "stamp": "20261221.1",
+    "hash": "ed99cd4f43b6a282"
   },
   "css/games.css": {
-    "stamp": "20261115.4",
-    "hash": "4d56ca6543037fa8"
+    "stamp": "20261227.1",
+    "hash": "7cd724b5ef305c64"
   },
   "css/links.css": {
     "stamp": "20261124.1",
@@ -36,8 +36,8 @@
     "hash": "79e71137269b0367"
   },
   "css/main.css": {
-    "stamp": "20261011.2",
-    "hash": "6ead21e5479581fa"
+    "stamp": "20261221.1",
+    "hash": "ee90a35ff1d9e8e8"
   },
   "css/movies.css": {
     "stamp": "20261106.2",
@@ -64,8 +64,8 @@
     "hash": "83987814fa30e047"
   },
   "js/ai.js": {
-    "stamp": "20261220.1",
-    "hash": "5b5751732cf02f82"
+    "stamp": "20261227.2",
+    "hash": "198156db9f6dfb1f"
   },
   "js/apps.js": {
     "stamp": "20261118.1",
@@ -92,28 +92,28 @@
     "hash": "0a86e7fd2a64d973"
   },
   "js/dm-ui.js": {
-    "stamp": "20261220.1",
-    "hash": "57b74da3089bb218"
+    "stamp": "20261227.1",
+    "hash": "11b6ce14e61e32d8"
   },
   "js/games.js": {
-    "stamp": "20261127.1",
-    "hash": "3f09fcc15bfc60d2"
+    "stamp": "20261227.1",
+    "hash": "c27ae52ad3bdcb0f"
   },
   "js/load.js": {
     "stamp": "20261220.1",
     "hash": "c79e986055b18372"
   },
   "js/movie-proxy-client.js.v2.js": {
-    "stamp": "20261220.1",
-    "hash": "75c65fcc5e9b8ae7"
+    "stamp": "20261227.1",
+    "hash": "206f4f76380ed4b7"
   },
   "js/movie-sources.js.v2.js": {
     "stamp": "20261219.1",
     "hash": "17fcc3d9be3090f6"
   },
   "js/movies-ui.js": {
-    "stamp": "20261220.1",
-    "hash": "2135137266403cb1"
+    "stamp": "20261227.1",
+    "hash": "e877fc748b564556"
   },
   "js/navigation.js": {
     "stamp": "20261124.1",
@@ -124,16 +124,16 @@
     "hash": "5bd355ead3be7e94"
   },
   "js/player-data.js": {
-    "stamp": "20261220.1",
-    "hash": "d352cf5c94b17198"
+    "stamp": "20261227.1",
+    "hash": "9e554e53b6739755"
   },
   "js/preload.js": {
     "stamp": "20261122.1",
     "hash": "bfdcb0a91c86712c"
   },
   "js/scramjet-init.js": {
-    "stamp": "20261220.1",
-    "hash": "f9239d54979cdbde"
+    "stamp": "20261227.1",
+    "hash": "d59bb280769feb61"
   },
   "js/settings.js": {
     "stamp": "20261103.1",

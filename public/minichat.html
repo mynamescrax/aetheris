@@ -129,6 +129,16 @@
       .abtn:hover {
         opacity: 0.85;
       }
+      #auth-recover {
+        background: transparent;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        color: rgba(255, 255, 255, 0.7);
+        font-weight: 500;
+      }
+      #auth > * {
+        width: min(100%, 420px);
+        margin-inline: auto;
+      }
 
       /* ── APP SHELL ────────────────────────────── */
       #app {
@@ -786,7 +796,7 @@
     </div>
 
     <script src="./js/dm-shared.js?v=20261210.2"></script>
-    <script src="./js/dm-ui.js?v=20261220.1"></script>
+    <script src="./js/dm-ui.js?v=20261227.1"></script>
     <script>
       function showview(chat) {
         document.getElementById("view-inbox").style.display = chat

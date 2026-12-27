@@ -11,8 +11,8 @@
   "scripts": {
     "start": "node index.js",
     "format": "prettier --write .",
-    "lint": "eslint index.js monitor.js lc-relay.js movie-relay.js lib/ scripts/ tests/ public/",
-    "lint:fix": "eslint index.js monitor.js lc-relay.js movie-relay.js lib/ scripts/ tests/ public/ --fix",
+    "lint": "eslint index.js monitor.js lc-relay.js eos-relay.js movie-relay.js lib/ scripts/ tests/ public/",
+    "lint:fix": "pnpm lint --fix",
     "check": "node scripts/check-source.js",
     "stamp": "node scripts/stamp-assets.js",
     "pack:public": "node scripts/pack-public.js",
@@ -22,24 +22,24 @@
   },
   "license": "AGPL-3.0-or-later",
   "dependencies": {
-    "@fastify/static": "^10.1.10",
-    "@mercuryworkshop/epoxy-transport": "3.0.1",
-    "@mercuryworkshop/libcurl-transport": "2.0.5",
-    "@mercuryworkshop/scramjet": "2.0.67-alpha.2",
-    "@mercuryworkshop/scramjet-controller": "0.0.14",
-    "@mercuryworkshop/wisp-js": "^0.4.1",
-    "fastify": "^5.12.8",
-    "wispurr": "4.2.1",
-    "ws": "^8.23.2"
+    "@fastify/static": "^11.0.0",
+    "@mercuryworkshop/epoxy-transport": "3.0.2",
+    "@mercuryworkshop/libcurl-transport": "2.0.6",
+    "@mercuryworkshop/scramjet": "2.1.0",
+    "@mercuryworkshop/scramjet-controller": "0.1.0",
+    "@mercuryworkshop/wisp-js": "^0.5.4",
+    "fastify": "^5.12.10",
+    "wispurr": "4.2.3",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "acorn": "^8.19.0",
-    "eslint": "^10.8.0",
-    "globals": "^17.11.0",
+    "acorn": "^8.19.2",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
     "html-minifier-terser": "^7.2.0",
     "parse5-sax-parser": "^8.0.1",
-    "prettier": "^3.9.6",
+    "prettier": "^3.10.3",
     "terser": "^5.51.4"
   },
   "packageManager": "pnpm@10.32.1"

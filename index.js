@@ -1757,7 +1757,9 @@ fastify.post("/api/dm/:recipient", async (req, reply) => {
   if (!me) return;
 
   const recipientlower = req.params.recipient.toLowerCase();
-  const { message } = req.body || {};
+  const { message, clientId } = req.body || {};
+  if (clientId !== undefined && (typeof clientId !== "string" || !/^[a-zA-Z0-9_-]{16,64}$/.test(clientId)))
+    return reply.code(400).send({ ok: false, error: "Invalid message ID." });
 
   if (typeof message !== "string" || !message.trim())
     return reply
@@ -1794,6 +1796,10 @@ fastify.post("/api/dm/:recipient", async (req, reply) => {
       return "blocked";
     const sent = sender.dms?.[recipientlower];
     const received = recipient.dms?.[senderlower];
+    if (clientId) {
+      const prior = sent?.find(m => m.from === senderlower && m.clientId === clientId);
+      if (prior) return prior.message === message.trim() ? true : "conflict";
+    }
     // Strictly increasing per conversation: same-millisecond sends must
     // never disappear behind the client's ?after= timestamp cursor.
     const time = Math.max(
@@ -1802,6 +1808,7 @@ fastify.post("/api/dm/:recipient", async (req, reply) => {
       (Array.isArray(received) ? received.at(-1)?.time || 0 : 0) + 1,
     );
     const msg = { from: senderlower, message: message.trim(), time };
+    if (clientId) msg.clientId = clientId;
 
     sender.dms ??= {};
     sender.dms[recipientlower] ??= [];
@@ -1824,6 +1831,8 @@ fastify.post("/api/dm/:recipient", async (req, reply) => {
     return true;
   });
 
+  if (delivered === "conflict")
+    return reply.code(409).send({ ok: false, error: "Message ID already used." });
   if (delivered === "blocked")
     return reply.code(403).send({
       ok: false,
@@ -2906,7 +2915,7 @@ fastify.get("/v/c/core.js", (_req, reply) => {
     raw = patchsource(
       raw,
       'e.Trap("Document.prototype.referrer",{get(){if(!e.history||e.history.length<2)return"";',
-      'e.Trap("Document.prototype.referrer",{get(a){if(!e.history||e.history.length<2){let t=a.get();if(!t)return"";try{return(0,s.tV)(new n.xP(e.unrewriteUrl(t)),e.url,"strict-origin-when-cross-origin")}catch{return""}}',
+      'e.Trap("Document.prototype.referrer",{get(a){if(!e.history||e.history.length<2){let t=a.get();if(!t)return"";try{return(0,o.tV)(new n.xP(e.unrewriteUrl(t)),e.url,"strict-origin-when-cross-origin")}catch{return""}}',
       "document.ts initial iframe referrer",
     );
 
@@ -2934,15 +2943,6 @@ fastify.get("/v/c/core.js", (_req, reply) => {
       "event.ts capture removal",
     );
 
-    // history.replaceState(state, title) without a url became a navigation to
-    // "/undefined". Fixed upstream in scramjet@98c1864 but never published.
-    raw = patchsource(
-      raw,
-      "s=(0,n.Qf)(t.args[2]);",
-      "s=t.args[2]?(0,n.Qf)(t.args[2]):void 0;",
-      "history.ts undefined-url",
-    );
-
     // Rewritten resources can never match their original SRI hash, so remove
     // integrity attributes instead of emptying them (an empty attribute still
     // failed on discord.com).
@@ -2955,7 +2955,7 @@ fastify.get("/v/c/core.js", (_req, reply) => {
 
     // Same for fetch(url, { integrity }) calls.
     const fetchrewrite =
-      "let r=(0,n.Qf)(t.args[0]);t.args[0]=e.rewriteUrl(r,s(t.args[1]))";
+      "let r=(0,n.Qf)(t.args[0]);t.args[0]=e.rewriteUrl(r,o(t.args[1]))";
     raw = patchsource(
       raw,
       fetchrewrite,
@@ -2968,8 +2968,8 @@ fastify.get("/v/c/core.js", (_req, reply) => {
     // is what actually broke discord.com's CSS.
     raw = patchsource(
       raw,
-      'A.replace(/<([^>]+)>/gi,(e,t)=>`<${(0,i.Oy)(t,l,c)}>`));s.set("link",t)}',
-      'A.replace(/<([^>]+)>/gi,(e,t)=>`<${(0,i.Oy)(t,l,c)}>`).replace(/;\\s*integrity\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^;,]*)/gi,""));s.set("link",t)}',
+      'A.replace(/<([^>]+)>/gi,(e,t)=>`<${(0,i.Oy)(t,l,c)}>`));o.set("link",t)}',
+      'A.replace(/<([^>]+)>/gi,(e,t)=>`<${(0,i.Oy)(t,l,c)}>`).replace(/;\\s*integrity\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^;,]*)/gi,""));o.set("link",t)}',
       "Link-header rewrite",
     );
 
@@ -3035,97 +3035,6 @@ fastify.get("/v/c/core.js", (_req, reply) => {
       "snapshot.ts relative base href",
     );
 
-    // The four fixes below are unpublished upstream commits newer than the
-    // pinned 2.0.67-alpha.2 release, ported to the minified bundle.
-
-    // HTMLAnchorElement.prototype.toString() serializes the anchor's
-    // underlying (still rewritten) href, so stringifying a link leaked the
-    // /~/sj/ proxy URL. Upstream scramjet@591ca35.
-    raw = patchsource(
-      raw,
-      'e.Trap(["HTMLIFrameElement.prototype.contentWindow",',
-      'e.Proxy("HTMLAnchorElement.prototype.toString",{apply(t){let r=t.call();if(!r)return r;return t.return((0,l.v2)(r,e.context))}}),e.Trap(["HTMLIFrameElement.prototype.contentWindow",',
-      "element.ts anchor toString",
-    );
-
-    // img.currentSrc had no trap and returned the rewritten URL. Upstream
-    // scramjet@d5bea53.
-    raw = patchsource(
-      raw,
-      'for(let t of["protocol","hash","host","hostname","origin","pathname","port","search"])for(let r in f){',
-      'e.Trap("HTMLImageElement.prototype.currentSrc",{get(t){let r=t.get();return r?(0,l.v2)(r,e.context):r}});for(let t of["protocol","hash","host","hostname","origin","pathname","port","search"])for(let r in f){',
-      "element.ts img currentSrc",
-    );
-
-    // tryset() only recognized raw Location instances, but the rewriter hands
-    // it the location proxy, so `location = url` assignments silently did
-    // nothing. Upstream scramjet@8cfd0c5.
-    raw = patchsource(
-      raw,
-      "value:function(r,i,n){return r instanceof t.Location&&(e.locationProxy.href=n,!0)}",
-      "value:function(r,i,n){return e.box.locations.has(r)&&(r.href=n,!0)}",
-      "wrap.ts tryset location",
-    );
-
-    // The URL rewriter calls String.prototype.startsWith on every URL, so a
-    // page patching startsWith (fingerprinting scripts do) corrupts rewriting
-    // globally. Take a pristine bound copy at snapshot time and route every
-    // check in the rewriter through it. Upstream scramjet@e9ff92d.
-    raw = patchsource(
-      raw,
-      "z$:()=>b});let i=globalThis.String,",
-      "z$:()=>b,AeSw:()=>AeSw});let AeSw=globalThis.Function.prototype.call.bind(globalThis.String.prototype.startsWith),i=globalThis.String,",
-      "snapshot.ts String.startsWith",
-    );
-    for (const [i, [broken, fixed]] of [
-      [
-        'function c(e,t,r,o){if((e=(0,s.Qf)(e)).startsWith("javascript:"))',
-        'function c(e,t,r,o){if((0,s.AeSw)(e=(0,s.Qf)(e),"javascript:"))',
-      ],
-      [
-        'if(e.startsWith("blob:"))return t.prefix.href+e;',
-        'if((0,s.AeSw)(e,"blob:"))return t.prefix.href+e;',
-      ],
-      [
-        'if(e.startsWith("data:")){if(e.length+t.prefix.href.length+1024>2097152)',
-        'if((0,s.AeSw)(e,"data:")){if(e.length+t.prefix.href.length+1024>2097152)',
-      ],
-      [
-        'l.some(e=>e.toLowerCase().startsWith("charset="))',
-        'l.some(e=>(0,s.AeSw)(e.toLowerCase(),"charset="))',
-      ],
-      [
-        'if(e.startsWith("mailto:")||e.startsWith("about:"))return e;let i=r.base.href;i.startsWith("about:")&&',
-        'if((0,s.AeSw)(e,"mailto:")||(0,s.AeSw)(e,"about:"))return e;let i=r.base.href;(0,s.AeSw)(i,"about:")&&',
-      ],
-      [
-        'function h(e,t){if((e=(0,s.Qf)(e)).startsWith("javascript:")||e.startsWith("blob:"))',
-        'function h(e,t){if((0,s.AeSw)(e=(0,s.Qf)(e),"javascript:")||(0,s.AeSw)(e,"blob:"))',
-      ],
-      [
-        'if(e.startsWith(t.prefix.href+"blob:"))return e.substring(t.prefix.href.length);',
-        'if((0,s.AeSw)(e,t.prefix.href+"blob:"))return e.substring(t.prefix.href.length);',
-      ],
-      [
-        'if(e.startsWith(t.prefix.href+"data:"))return e.substring(t.prefix.href.length);',
-        'if((0,s.AeSw)(e,t.prefix.href+"data:"))return e.substring(t.prefix.href.length);',
-      ],
-      [
-        'if(e.startsWith("mailto:")||e.startsWith("about:"))return e;else{',
-        'if((0,s.AeSw)(e,"mailto:")||(0,s.AeSw)(e,"about:"))return e;else{',
-      ],
-      [
-        'if(!(e.startsWith("http:")||e.startsWith("https:")))',
-        'if(!((0,s.AeSw)(e,"http:")||(0,s.AeSw)(e,"https:")))',
-      ],
-      [
-        "if(!r.href.startsWith(t.prefix.href))",
-        "if(!(0,s.AeSw)(r.href,t.prefix.href))",
-      ],
-    ].entries()) {
-      raw = patchsource(raw, broken, fixed, "url.ts startsWith [" + i + "]");
-    }
-
     // A detached window or a frame still at the bare proxy prefix can
     // decode to an empty location. Keep a valid opaque URL for flag lookups.
     raw = patchsource(
@@ -3138,7 +3047,7 @@ fastify.get("/v/c/core.js", (_req, reply) => {
     // URL-like specifiers, and decode proxy URLs before encoding them once.
     raw = patchsource(
       raw,
-      'value:function(t,n){let s=new i.xP(n,t).href;return n.includes(":")||n.startsWith("/")||n.startsWith(".")||n.startsWith("..")?r(e.rewriteUrl(s,{isModule:!0})):r(n)}',
+      'value:function(t,n){let o=new i.xP(n,t).href;return n.includes(":")||n.startsWith("/")||n.startsWith(".")||n.startsWith("..")?r(e.rewriteUrl(o,{isModule:!0})):r(n)}',
       `value:async function(t,n){
         n=(0,i.Qf)(n);
         if(!/^(?:[a-z][a-z0-9+.-]*:|\\/|\\.\\.?\\/)/i.test(n))return r(n);
@@ -3158,13 +3067,13 @@ fastify.get("/v/c/core.js", (_req, reply) => {
     // frame a valid blob:null/id also has no parseable inner URL.
     raw = patchsource(
       raw,
-      'function l(e,t,r){let i=new s.xP(e.substring(5));return"blob:"+t.prefix.origin+i.pathname}',
-      'function l(e,t,r){if(!(0,s.AeSw)(e,"blob:"))return e;if((0,s.AeSw)(e,"blob:null/"))return "blob:"+t.prefix.origin+e.slice(9);let i=a(e.substring(5));return i?"blob:"+t.prefix.origin+i.pathname:e}',
+      'function l(e,t,r){let i=new o.xP(e.substring(5));return"blob:"+t.prefix.origin+i.pathname}',
+      'function l(e,t,r){if(!(0,o.Yl)(e,"blob:"))return e;if((0,o.Yl)(e,"blob:null/"))return "blob:"+t.prefix.origin+e.slice(9);let i=a(e.substring(5));return i?"blob:"+t.prefix.origin+i.pathname:e}',
       "safe blob URL revocation",
     );
     raw = patchsource(
       raw,
-      'function A(e,t,r){let i=new s.xP(e.substring(5));return"blob:"+r.origin.origin+i.pathname}',
+      'function A(e,t,r){let i=new o.xP(e.substring(5));return"blob:"+r.origin.origin+i.pathname}',
       'function A(e,t,r){let i=a(e.substring(5));return i?"blob:"+r.origin.origin+i.pathname:e}',
       "opaque blob URL creation",
     );
@@ -3180,13 +3089,13 @@ fastify.get("/v/c/core.js", (_req, reply) => {
     // normal inputs, and logging every read floods the console with stacks.
     raw = patchsource(
       raw,
-      'return""==e||o.error("unrewriteurl: unexpected url",e),e',
+      'return""==e||s.error("unrewriteurl: unexpected url",e),e',
       "return e",
       "URL decoder unproxied relative input",
     );
     raw = patchsource(
       raw,
-      'return o.error("unrewriteurl: unexpected url",e),e',
+      'return s.error("unrewriteurl: unexpected url",e),e',
       "return e",
       "URL decoder unproxied absolute input",
     );

@@ -127,6 +127,40 @@ test("a paused ready player waits for a tap instead of counting idle time as fai
   assert.equal(timers.size, 1);
 });
 
+test("a final time update at the stalled position cannot cancel fallback", () => {
+  const { ctx, message, tick, timers } = harness();
+  message("playing");
+  message("buffering", { position: 100 });
+  message("progress", { position: 101 });
+  assert.equal(timers.size, 0);
+  message("buffering", { position: 102 });
+  message("progress", { position: 102 });
+  tick();
+  assert.equal(ctx.attempt.index, 1);
+});
+
+test("a cached movie page restores pagination and the selected episode", () => {
+  const code = fs.readFileSync(new URL("../public/js/movies-ui.js", import.meta.url), "utf8");
+  const events = {}, calls = [];
+  const state = {
+    window: { addEventListener(name, fn) { events[name] = fn; } },
+    isLoading: false, more: { disabled: false }, nextPage: 2, searchTimer: null, clearTimeout,
+    playerVersion: 0, seasonVersion: 0, detailsController: null, seasonController: null,
+    invalidateListing() { state.more.disabled = true; }, stopPlayer() {},
+    currentItem: { type: "tv" }, currentEpisode: { season: 2, episode: 3 },
+    setIframe() { calls.push(state.currentEpisode.episode); }, loadListing(append) { calls.push(append); },
+  };
+  const start = code.indexOf("  var resumeListing");
+  vm.runInNewContext(code.slice(start, code.indexOf("  document\n", start)), state);
+  events.pagehide();
+  events.pageshow({ persisted: true });
+  assert.equal(state.more.disabled, false);
+  state.isLoading = true;
+  events.pagehide();
+  events.pageshow({ persisted: true });
+  assert.deepEqual(calls, [3, true, 3]);
+});
+
 test("ongoing progress clears stall recovery but persistent buffering switches source", () => {
   const { ctx, message, timers, tick, beacons } = harness();
   message("playing");

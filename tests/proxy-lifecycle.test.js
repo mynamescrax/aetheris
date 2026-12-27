@@ -28,7 +28,8 @@ test("new proxied iframes retain their embedding referrer without exposing cross
   const patchEnd = server.indexOf('\n    );', patchStart) + '\n    );'.length;
   assert.ok(start > 0 && patchEnd > patchStart);
   const trapStart = core.indexOf('e.Trap("Document.prototype.referrer"');
-  const trapEnd = core.indexOf(',e.Proxy("Document.prototype.writeln"', trapStart);
+  const trapEnd = core.indexOf(',e.Proxy(', trapStart);
+  assert.ok(trapStart >= 0 && trapEnd > trapStart);
   let getter;
   const context = {
     raw: core.slice(trapStart, trapEnd),
@@ -39,7 +40,7 @@ test("new proxied iframes retain their embedding referrer without exposing cross
       Trap(_name, descriptor) { getter = descriptor.get; },
     },
     n: { xP: URL },
-    s: { tV(url, target, policy) {
+    o: { tV(url, target, policy) {
       assert.equal(policy, "strict-origin-when-cross-origin");
       return url.origin === target.origin ? url.href : url.origin + "/";
     } },
@@ -119,6 +120,25 @@ function bootstrap() {
   return context;
 }
 
+test("a loaded script missing its runtime is replaced on retry", async () => {
+  const c = bootstrap();
+  delete c.$scramjet;
+  let tag, attempts = 0;
+  Object.assign(c.document, {
+    readyState: "complete",
+    querySelector: () => tag,
+    createElement: () => ({ setAttribute() {}, remove() { tag = null; } }),
+    head: { appendChild(script) {
+      tag = script;
+      if (++attempts === 2) c.$scramjet = {};
+      script.onload();
+    } },
+  });
+  await assert.rejects(c.window.aetherisProxy.ensureLoaded(), /missing after script load/);
+  await c.window.aetherisProxy.ensureLoaded();
+  assert.equal(attempts, 2);
+});
+
 test("worker replacement rebinds the pinned controller during startup and in live frames", async (t) => {
   const c = bootstrap();
   const bundle = (name) => fs.readFileSync(new URL(
@@ -156,7 +176,7 @@ test("worker replacement rebinds the pinned controller during startup and in liv
     fetch: () => wasm.promise, setInterval() {},
     setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
     $scramjet: {
-      defaultConfig: { flags: {} }, versionInfo: { version: "2.0.67-alpha.2" },
+      defaultConfig: { flags: {} }, versionInfo: { version: "2.1.0" },
       Plugin: class {}, CookieJar: class {}, setWasm() {},
     },
   });

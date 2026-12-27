@@ -393,14 +393,12 @@ header change fixes it.
   `scramjet-init.js` drops `content-encoding`/`content-length` from the page's
   own fetch responses (their bodies are already decoded). Binary passthrough
   (`.unityweb`) keeps its length so Unity's progress bar still works.
-- `index.js` serves the pinned scramjet/controller bundles with serve-time
-  patches (`patchsource`) for fixes that landed upstream after alpha.2 but
-  were never published: history's undefined-url, SRI/integrity stripping,
-  percent-encoded blob/data paths, anchor `toString` + `img.currentSrc`
-  unrewriting, the location-proxy `tryset`, and a snapshot-bound
-  `String.prototype.startsWith` for the URL rewriter. If a dependency bump
-  removes an anchor, the server logs `[scramjet-patch] <label> pattern not
-  found` and serves that snippet unpatched.
+- Scramjet 2.1.0 and Controller 0.1.0 are pinned together. Scramjet now
+  handles omitted history URLs, anchor `toString`, `img.currentSrc`, location
+  assignment and the URL rewriter's bound `startsWith`. Remaining patches in
+  `index.js` cover browser compatibility, module loading and local game assets.
+  Run `tests/api.test.js` after upgrades: a `[scramjet-patch]` warning means
+  the server could not apply a patch to the installed bundle.
 - YouTube's HTML pages send header blocks larger than the 16 KB
   `SETTINGS_MAX_HEADER_LIST_SIZE` hyper advertises, so epoxy's h2 client
   resets the stream and the frame shows `Internal Service Worker Error: ...

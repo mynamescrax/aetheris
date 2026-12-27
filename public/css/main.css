@@ -431,6 +431,17 @@ input[type="text"]:focus {
   grid-column: 1 / -1;
 }
 
+.devlog-list {
+  display: grid;
+  gap: 8px;
+  max-width: 640px;
+  margin: 0 auto;
+  padding-left: 1.2em;
+  text-align: left;
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+
 .card-header {
   display: grid;
   justify-items: center;

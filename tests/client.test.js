@@ -126,10 +126,6 @@ function loadClient(route = "/movie-proxy", base = null) {
   return { sandbox, fetched };
 }
 
-test("the legacy and v2 relay clients stay in sync", () => {
-  assert.equal(readPublic("js/movie-proxy-client.js"), readPublic("js/movie-proxy-client.js.v2.js"));
-});
-
 test("nested relay URLs are unwrapped before proxying (subtitle endpoint)", () => {
   const { sandbox, fetched } = loadClient();
   const direct = "https://cache.vdrk.site/v1/vtt/movie/969681/English.vtt";

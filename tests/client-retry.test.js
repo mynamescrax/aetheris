@@ -129,6 +129,56 @@ test("model body timeout and page exit both cancel the request and release its t
   assert.equal(timers.size, 0);
 });
 
+test("restoring the AI page resumes an interrupted model lookup once", async () => {
+  let calls = 0;
+  const { context, advance, timers } = client("ai", async (path, { signal }) => {
+    assert.equal(path, "/api/ai/models");
+    if (++calls === 1) return stalledBody(signal);
+    return Response.json({ ok: true, data: [{ id: "fixture" }] });
+  });
+  await advance(0);
+  context.pagehide();
+  await advance(0);
+  assert.equal(timers.size, 0);
+  context.pageshow({ persisted: true });
+  await advance(0);
+  assert.equal(calls, 2);
+  assert.equal(timers.size, 0);
+});
+
+test("direct message retries reuse the ID until the send succeeds", async () => {
+  const ids = [];
+  const { context, element } = client("dm-ui", async (_, options) => {
+    ids.push(JSON.parse(options.body).clientId);
+    if (ids.length === 1) throw new Error("response lost");
+    return Response.json({ ok: true });
+  });
+  const input = element("input");
+  Object.assign(context, { activeconvo: "friend", crypto: globalThis.crypto, dmel: () => input,
+    alert() {}, loadmsgs() {}, loadinbox() {} });
+  input.value = "hello";
+  await context.senddm();
+  assert.equal(input.value, "hello");
+  await context.senddm();
+  input.value = "hello";
+  await context.senddm();
+  assert.ok(ids[0]);
+  assert.equal(ids[0], ids[1]);
+  assert.notEqual(ids[1], ids[2]);
+});
+
+test("empty polls retry failed read receipts until acknowledged", async () => {
+  const receipts = [];
+  const { context } = client("dm-ui", async (_, options) => {
+    if (!options.body) return Response.json([]);
+    receipts.push(JSON.parse(options.body).through);
+    return new Response(null, { status: receipts.length === 1 ? 503 : 200 });
+  });
+  Object.assign(context, { activeconvo: "friend", dmui: {}, lastmsgtime: 123, pendingRead: 123 });
+  for (let i = 0; i < 3; i++) await context.loadmsgs();
+  assert.deepEqual(receipts, [123, 123]);
+});
+
 for (const key of ["friend", "g:Abcdefgh1234"]) {
   test(`a stalled ${key} body releases the message poll and leaves the cursor intact`, async () => {
     const calls = [];

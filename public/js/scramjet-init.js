@@ -10,7 +10,7 @@
   // edge node that cached the old copy keeps the old same-origin guard (which
   // aborts every local game) until its cache expires. The server marks a
   // versioned URL immutable and an unversioned one no-cache.
-  var PROXY_ENGINE_VERSION = "20261220.1";
+  var PROXY_ENGINE_VERSION = "20261227.1";
   var SCRAMJET_CORE_SRC = "/v/c/core.js?v=" + PROXY_ENGINE_VERSION;
   var SCRAMJET_CONTROLLER_SRC =
     "/v/r/api.js?v=" + PROXY_ENGINE_VERSION;
@@ -23,9 +23,9 @@
 
   function loadscript(src) {
     return new Promise(function (resolve, reject) {
+      var script = document.querySelector('script[src="' + src + '"]');
       var timer = setTimeout(function () {
-        var script = document.querySelector('script[src="' + src + '"]');
-        if (script) script.remove();
+        script.remove();
         reject(
           new Error(
             "Timed out loading " + src + ". Check your connection and retry.",
@@ -38,36 +38,24 @@
       }
       function failed() {
         clearTimeout(timer);
-        var script = document.querySelector('script[src="' + src + '"]');
-        if (script) script.remove();
+        script.remove();
         reject(new Error("Failed to load " + src));
       }
-      var existing = document.querySelector('script[src="' + src + '"]');
-      if (existing) {
-        if (existing.getAttribute("data-loaded") === "1") {
-          loaded();
-          return;
-        }
-        // A parser-inserted script that already executed (or failed) will
-        // never fire load/error again. Once the document is fully parsed,
-        // waiting for those events means sitting on the 15s timeout for
-        // nothing.
-        if (document.readyState === "complete") {
-          failed();
-          return;
-        }
-        existing.addEventListener("load", loaded, { once: true });
-        existing.addEventListener("error", failed, { once: true });
+      // The caller already checked the global. A finished tag without it needs a fresh download.
+      if (script && document.readyState !== "complete" && script.getAttribute("data-loaded") !== "1") {
+        script.addEventListener("load", loaded, { once: true });
+        script.addEventListener("error", failed, { once: true });
         return;
       }
-      var s = document.createElement("script");
-      s.src = src;
-      s.onload = function () {
-        s.setAttribute("data-loaded", "1");
+      if (script) script.remove();
+      script = document.createElement("script");
+      script.src = src;
+      script.onload = function () {
+        script.setAttribute("data-loaded", "1");
         loaded();
       };
-      s.onerror = failed;
-      document.head.appendChild(s);
+      script.onerror = failed;
+      document.head.appendChild(script);
     });
   }
 
@@ -1033,7 +1021,7 @@
       activecontroller.setupMessagePort();
   }
 
-  // Controller 0.0.14 keeps its original worker and a permanent revive listener.
+  // The controller keeps its original worker and a permanent revive listener.
   // Reuse its port setup so the tab ID, frames, and transport survive an update.
   function followworker(controller) {
     if (typeof controller.setupMessagePort !== "function") return;

@@ -18,6 +18,8 @@
   var modelRequest = null;
   var modelRetryTimer = null;
   var modelRetryAt = 0;
+  var resumeModels = false;
+  var pageHidden = false;
   var chatRetryAt = 0;
   var busying = false;
   var maxAttachments = 3;
@@ -274,6 +276,7 @@
     var wait = retryMessage(modelRetryAt);
     if (wait) return setErr(wait);
     clearTimeout(modelRetryTimer);
+    modelRetryTimer = null;
     var controller = new AbortController();
     modelRequest = controller;
     var timeout = setTimeout(function () { controller.abort(); }, 20000);
@@ -310,6 +313,7 @@
       modelRequest = null;
       modelTrigger.disabled = false;
       syncActionButtons();
+      if (!pageHidden) resumeModelLookup();
     }
   }
 
@@ -432,18 +436,18 @@
     var incoming = Array.prototype.slice.call(files || []);
     var room = maxAttachments - attachments.length;
     if (!room) {
-      setErr("You can attach up to three images per message.", "chat");
+      setErr("You can attach up to three images per message.");
       return;
     }
     incoming = incoming.slice(0, room);
     for (var i = 0; i < incoming.length; i++) {
       if (!/^image\/(png|jpeg|webp|gif)$/.test(incoming[i].type)) {
-        setErr("Use a PNG, JPG, WebP or GIF image.", "chat");
+        setErr("Use a PNG, JPG, WebP or GIF image.");
         fileInput.value = "";
         return;
       }
       if (incoming[i].size > maxFileBytes) {
-        setErr(incoming[i].name + " is larger than 4 MB.", "chat");
+        setErr(incoming[i].name + " is larger than 4 MB.");
         fileInput.value = "";
         return;
       }
@@ -453,10 +457,10 @@
       var loaded = await Promise.all(incoming.map(readFile));
       if (busying || epoch !== attachmentEpoch) return;
       attachments = attachments.concat(loaded).slice(0, maxAttachments);
-      setErr("", "chat");
+      setErr("");
       renderAttachments();
     } catch (error) {
-      setErr(error.message || "Could not attach that image.", "chat");
+      setErr(error.message || "Could not attach that image.");
     } finally {
       fileInput.value = "";
     }
@@ -519,7 +523,7 @@
     attachments = [];
     resizeInput(chatInp);
     renderAttachments();
-    setErr("", "chat");
+    setErr("");
 
     convos.push({ role: "user", content: messageContent });
     var userBubble = addMsg(
@@ -647,7 +651,6 @@
         error && error.message
           ? error.message
           : "Something went wrong. Try again.",
-        "chat",
       );
     } finally {
       clearTimeout(timeout);
@@ -682,9 +685,20 @@
   }
 
   modelTrigger.addEventListener("click", openModelMenu);
+  function resumeModelLookup() {
+    if (!resumeModels || modelRequest) return;
+    resumeModels = false;
+    modelRetryTimer = setTimeout(function () { loadModels(true); }, Math.max(0, modelRetryAt - Date.now()));
+  }
   window.addEventListener("pagehide", function () {
+    pageHidden = true;
+    resumeModels = !!(modelRequest || modelRetryTimer);
     clearTimeout(modelRetryTimer);
     if (modelRequest) modelRequest.abort();
+  });
+  window.addEventListener("pageshow", function (event) {
+    pageHidden = false;
+    if (event.persisted) resumeModelLookup();
   });
   modelSearch.addEventListener("input", function () {
     renderModelList(modelSearch.value);

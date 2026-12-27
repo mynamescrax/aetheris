@@ -75,6 +75,7 @@
       duration: 0,
       detail: detail || "",
       paused: !el || el.paused,
+      position: el && el.currentTime,
     };
     try {
       msg.host = new URL(targetOrigin).host;

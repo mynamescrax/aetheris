@@ -20,6 +20,7 @@ import vm from "node:vm";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 let child, base, runtime, provider, alice, bob, legacyToken;
+let logs = "";
 let metadataRequests = 0;
 let modelFailure;
 const heldChats = [];
@@ -150,7 +151,6 @@ before(async () => {
     stdio: ["ignore", "pipe", "pipe"],
   });
   await new Promise((resolve, reject) => {
-    let logs = "";
     const timer = setTimeout(
       () => reject(new Error("Test server did not start: " + logs)),
       15000,
@@ -185,6 +185,22 @@ test("release health checks identify the running build and are not cacheable", a
   assert.equal(response.status, 200);
   assert.deepEqual(response.data, { ok: true, release: "local-test-release" });
   assert.equal(response.headers.get("cache-control"), "no-store");
+});
+
+test("retrying a committed direct message writes once to both histories", async () => {
+  const a = await register("RetrySender", device(), "198.51.100.211");
+  const b = await register("RetryReader", device(), "198.51.100.211");
+  const send = message => api("/api/dm/RetryReader", {
+    method: "POST", headers: headers(a.data.token),
+    body: JSON.stringify({ message, clientId: "retry-message-001" }),
+  });
+  await send("hello");
+  assert.equal((await send("hello")).status, 200);
+  assert.equal((await send("changed")).status, 409);
+  for (const [account, other] of [[a, "RetryReader"], [b, "RetrySender"]]) {
+    const history = await api("/api/dm/" + other, { headers: headers(account.data.token) });
+    assert.deepEqual(history.data.map(m => m.message), ["hello"]);
+  }
 });
 
 test("inbox notification previews show unread incoming messages, not the caller's newer reply", async () => {
@@ -777,6 +793,27 @@ test("image relay rejects missing and non-public targets", async () => {
   assert.equal((await api("/online-count")).status, 200);
 });
 
+test("cached movie pages receive the current scripts at both legacy URLs", async () => {
+  for (const name of ["movie-proxy-client", "movie-sources"]) {
+    const url = `${base}/js/${name}.js`;
+    const [old, current] = await Promise.all([fetch(url + "?v=1"), fetch(url + ".v2.js")]);
+    assert.equal(old.status, 200);
+    assert.equal(current.status, 200);
+    assert.match(old.headers.get("content-type"), /javascript/);
+    assert.equal(await old.text(), await current.text());
+  }
+});
+
+test("every proxy compatibility patch still matches the installed bundles", async () => {
+  for (const path of ["/v/c/core.js", "/v/r/api.js", "/v/t1/index.js", "/v/t2/index.js"]) {
+    const response = await fetch(base + path);
+    assert.equal(response.status, 200);
+    const source = await response.text();
+    if (path === "/v/c/core.js") assert.equal(source.split('e.Proxy("HTMLAnchorElement.prototype.toString"').length, 2);
+  }
+  assert.deepEqual(logs.match(/\[scramjet-patch\].*/g) || [], []);
+});
+
 test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
   const prefix = '(()=>{if(typeof Object.hasOwn!=="function")';
 
@@ -923,7 +960,7 @@ test("served proxy bundles carry the legacy-Safari compat prefix", async () => {
   const errors = [];
   const urls = engineModule(5657, 3430, {
     6549: {}, 7492: {},
-    5994: { Qf: String, xP: URL, AeSw: (value, prefix) => value.startsWith(prefix) },
+    5994: { Qf: String, xP: URL, Yl: (value, prefix) => value.startsWith(prefix) },
     7742: { A: { error: (...args) => errors.push(args) } },
   });
   const urlContext = { prefix: proxyPrefix, interface: { codecDecode: decodeURIComponent } };

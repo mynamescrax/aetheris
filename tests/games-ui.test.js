@@ -7,6 +7,7 @@ function library({
   games = [{ id: "primary", title: "Example", tags: [] }],
   state = null,
   counts = null,
+  fetchCounts,
 } = {}) {
   const elements = new Map();
   function element() {
@@ -60,7 +61,8 @@ function library({
         key === "aetheris-games-state" ? JSON.stringify(state) : null,
       setItem() {},
     },
-    fetch: async url => ({ ok: url === "/api/plays/counts" && !!counts, json: async () => counts }),
+    AbortController,
+    fetch: fetchCounts || (async url => ({ ok: url === "/api/plays/counts" && !!counts, json: async () => counts })),
     setTimeout: (fn) => timers.push(fn),
     clearTimeout() {},
     Event: class {},
@@ -83,6 +85,7 @@ function library({
   );
   return {
     elements,
+    timers,
     sandbox,
     get checks() {
       return checks;
@@ -98,6 +101,25 @@ function library({
     },
   };
 }
+
+test("a stalled play count body releases the sort button for retry", async () => {
+  let calls = 0;
+  const { elements, timers } = library({ fetchCounts: async (_, { signal }) => ({
+    ok: true,
+    json: () => ++calls === 1 ? new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason));
+    }) : {},
+  }) });
+  const sort = elements.get("sort-plays-btn");
+  const pending = sort.listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  timers.shift()();
+  await pending;
+  assert.equal(sort.disabled, false);
+  assert.match(elements.get("games-status").textContent, /unavailable/);
+  await sort.listeners.click();
+  assert.equal(calls, 2);
+});
 
 test("library caches favorite matches and invalidates them after storage changes", () => {
   const ui = library();

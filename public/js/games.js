@@ -360,14 +360,19 @@
   var countsRequest;
   function fetchPlayCounts() {
     if (countsRequest) return countsRequest;
-    countsRequest = fetch("/api/plays/counts").then(function (response) {
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, 10000);
+    countsRequest = fetch("/api/plays/counts", { signal: controller.signal }).then(function (response) {
       if (!response.ok) throw new Error("Could not load play counts.");
       return response.json();
     }).then(function (data) {
       playCounts = data;
       updateCardPlays();
       filterKey = null;
-    }).finally(function () { countsRequest = null; });
+    }).finally(function () {
+      clearTimeout(timeout);
+      countsRequest = null;
+    });
     return countsRequest;
   }
 
@@ -384,6 +389,8 @@
     if (typeof window.gamesretryfailed === "function") {
       status.textContent = "Retrying failed sources…";
       window.gamesretryfailed().then(function () {
+        clearTimeout(queuedupdate);
+        queuedupdate = null;
         refresh();
         if (window.gamesLoadErrors && window.gamesLoadErrors.length)
           status.textContent = "Some sources are still unavailable.";

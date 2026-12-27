@@ -19,6 +19,8 @@ var conversationVersion = 0,
   messagesLoadingFor = "",
   sending = false;
 var drafts = Object.create(null);
+var pendingSends = Object.create(null);
+var pendingRead = 0;
 var activegroup = null; // /info for the open group chat
 var requestedConversation = null;
 var grouppicks = []; // usernames picked in the new-group dialog
@@ -92,6 +94,7 @@ function showauth() {
   conversationVersion++;
   inboxcache = [];
   drafts = Object.create(null);
+  pendingSends = Object.create(null);
   dmel("msgs").replaceChildren();
   dmel("input").value = "";
   ["modal-newgroup", "modal-members"].forEach(function (id) {
@@ -321,6 +324,7 @@ function openconvo(key, display) {
   activegroup = null;
   inp.value = drafts[key] || "";
   lastmsgtime = 0;
+  pendingRead = 0;
   lastdatelabel = "";
   var av = document.getElementById("chat-av");
   document.getElementById("chat-name").textContent = activedisplay;
@@ -402,11 +406,14 @@ async function loadmsgs() {
       groupgone();
       return;
     }
-    if (!Array.isArray(msgs) || !msgs.length) return;
+    if (!Array.isArray(msgs)) return;
     msgs = msgs.filter(function (msg) {
       return msg.time > lastmsgtime;
     });
-    if (!msgs.length) return;
+    if (!msgs.length) {
+      if (pendingRead) await confirmRead(convo, token, version, controller.signal);
+      return;
+    }
     var firstload = lastmsgtime === 0;
     var box = dmel("msgs");
     var atbottom = box.scrollHeight - box.scrollTop <= box.clientHeight + 80;
@@ -429,14 +436,11 @@ async function loadmsgs() {
       box.appendChild(makemsgel(m));
     });
     lastmsgtime = msgs[msgs.length - 1].time;
-    fetch(readpath(convo), {
-      method: "POST",
-      headers: authheaders(token, true),
-      body: JSON.stringify({ through: lastmsgtime }),
-    }).catch(function () {});
+    pendingRead = lastmsgtime;
     if (atbottom) box.scrollTop = box.scrollHeight;
     // someone joined or left while we watched: refresh the member count
     if (membershipchanged && !firstload && isgroupkey(convo)) refreshpresence();
+    await confirmRead(convo, token, version, controller.signal);
   } catch (_) {
   } finally {
     clearTimeout(timeout);
@@ -511,6 +515,16 @@ async function updateblock(blocked) {
   }
 }
 
+async function confirmRead(convo, token, version, signal) {
+  const response = await fetch(readpath(convo), {
+    method: "POST",
+    headers: authheaders(token, true),
+    body: JSON.stringify({ through: pendingRead }),
+    signal,
+  });
+  if (response.ok && version === conversationVersion && token === authtoken) pendingRead = 0;
+}
+
 async function senddm() {
   if (!activeconvo || sending) return;
   var recipient = activeconvo,
@@ -518,6 +532,13 @@ async function senddm() {
   var inp = dmel("input");
   var text = inp.value.trim();
   if (!text) return;
+  var payload = { message: text };
+  if (!isgroupkey(recipient)) {
+    var previous = pendingSends[recipient];
+    payload.clientId = previous && previous.message === text ? previous.clientId :
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+    pendingSends[recipient] = payload;
+  }
   sending = true;
   inp.disabled = true;
   inp.value = "";
@@ -529,7 +550,7 @@ async function senddm() {
     var r = await fetch(convopath(recipient), {
       method: "POST",
       headers: authheaders(token, true),
-      body: JSON.stringify({ message: text }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
     if (token !== authtoken) return;
@@ -547,7 +568,7 @@ async function senddm() {
     if (token !== authtoken) return;
     drafts[recipient] = text;
     if (activeconvo === recipient) inp.value = text;
-    alert("Network error \u2014 message not sent.");
+    alert("Connection lost. Delivery is unconfirmed. Your draft was restored.");
     return;
   } finally {
     clearTimeout(timeout);
@@ -555,6 +576,7 @@ async function senddm() {
     inp.disabled = false;
   }
   delete drafts[recipient];
+  delete pendingSends[recipient];
   loadmsgs();
   loadinbox();
 }

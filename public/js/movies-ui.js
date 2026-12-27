@@ -759,6 +759,8 @@
     }
     if (data.state === "progress") {
       if (current.playing) {
+        if (current.buffering && Number.isFinite(current.stallPosition) &&
+            !(data.position > current.stallPosition)) return;
         current.buffering = false;
         clearTimeout(playerTimer);
         hint.textContent = "";
@@ -772,6 +774,7 @@
     }
     if (data.state === "buffering" && current.playing && !current.buffering) {
       current.buffering = true;
+      current.stallPosition = data.position;
       hint.textContent =
         "Buffering… If this source stays stuck, we'll try another.";
       armWatchdog(45000, "stall");
@@ -1082,11 +1085,25 @@
       first.focus();
     }
   });
+  var resumeListing = null;
   window.addEventListener("pagehide", function () {
+    resumeListing = isLoading ? nextPage > 1 : more.disabled ? false : null;
+    clearTimeout(searchTimer);
     invalidateListing();
+    playerVersion++;
+    seasonVersion++;
     if (detailsController) detailsController.abort();
     if (seasonController) seasonController.abort();
     stopPlayer();
+  });
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) return;
+    if (resumeListing !== null) loadListing(resumeListing);
+    else more.disabled = false;
+    if (!currentItem) return;
+    if (currentItem.type !== "tv" || currentEpisode) setIframe();
+    else if (season.value) loadSeason();
+    else loadTvDetails();
   });
   document
     .getElementById("recent-clear")

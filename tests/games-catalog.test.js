@@ -678,6 +678,26 @@ test("empty and fully filtered providers remain retryable in a partial browser c
   assert.equal(c.gamesLoading, false);
 });
 
+test("deep links refresh healthy providers during an outage and drop stale launch URLs", async () => {
+  const { sandbox: c, urls, merge, normalize } = catalog();
+  const seed = merge([[
+    normalize({ title: "Saved", html: "old.html" }, "aetheris"),
+    normalize({ title: "Gone", html: "gone.html" }, "aetheris"),
+    normalize({ title: "Saved", url: "https://gn.test/backup" }, "gnmath"),
+  ]]);
+  c.getcachedgames = async () => ({ data: seed, errors: [urls[4]] });
+  c.dispatchEvent = c.setcachedgames = () => {};
+  c.console = { error() {} };
+  await c.loadgamesdata();
+  c.fetchjson = async url => url === urls[0] ? [
+    { title: "Saved", html: "fresh.html" }, { title: "New", html: "new.html" },
+  ] : [];
+  await c.gamesretryfailed(true);
+  assert.deepEqual(Array.from(c.games, game => game.title), ["New", "Saved"]);
+  assert.equal(c.games[1].html, "fresh.html");
+  assert.deepEqual(Array.from(c.games[1].sources, s => s.name), ["aetheris", "gnmath"]);
+});
+
 test("an incomplete forced refresh keeps the saved library until every provider recovers", async () => {
   const { sandbox: c, urls, merge, normalize } = catalog();
   const seed = merge([[normalize({ title: "Saved", html: "saved.html" }, "aetheris")]]);

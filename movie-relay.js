@@ -651,7 +651,7 @@ function rewriteHtml(html, targetUrl, proxyOrigin = "", proxyRoute = PROXY_ROUTE
       `style=${quote}${rewriteCss(css, effectiveBase, inlineRoute)}${quote}`,
   );
 
-  const scriptTag = `<script>window.__MOVIE_PROXY_TARGET__=${JSON.stringify(href).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ORIGIN__=${JSON.stringify(origin).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ROUTE__=${JSON.stringify(proxyRoute).replace(/</g, "\\u003c")};</script><script src="/js/movie-proxy-client.js.v2.js?v=20261220.1"></script>`;
+  const scriptTag = `<script>window.__MOVIE_PROXY_TARGET__=${JSON.stringify(href).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ORIGIN__=${JSON.stringify(origin).replace(/</g, "\\u003c")};window.__MOVIE_PROXY_ROUTE__=${JSON.stringify(proxyRoute).replace(/</g, "\\u003c")};</script><script src="/js/movie-proxy-client.js.v2.js?v=20261227.1"></script>`;
 
   // Some players (2vcdn.skin) call `$` without loading jQuery, which aborts
   // their boot. Inject full jQuery (they use $.ajax) when the page uses `$(`
@@ -2101,6 +2101,11 @@ export function registerMovieRelay(
         return reply.code(502).send(`Playlist fetch failed: ${err.message}`);
       }
     });
+
+    // Older cached pages still request the original filenames.
+    for (const name of ["movie-proxy-client", "movie-sources"]) {
+      fastify.get(`/js/${name}.js`, (_req, reply) => reply.sendFile(`js/${name}.js.v2.js`));
+    }
 
     // Tells the movies page where the relay lives. An empty origin means
     // same-origin URLs.

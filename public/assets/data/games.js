@@ -929,6 +929,20 @@ function updategamesloading() {
 
 // Publish each catalog as it arrives instead of leaving the library blank
 // until the slowest provider finishes downloading.
+function discardCachedProvider(name) {
+  if (!cachedBase) return;
+  cachedBase = cachedBase.flatMap(function (game) {
+    var copies = game.sources || [sourceentry(game)];
+    var kept = copies.filter(copy => copy.name !== name);
+    if (!kept.length) return [];
+    if (kept.length === copies.length) return [game];
+    if (game.source !== name) return [{ ...game, sources: kept }];
+    // Promote a surviving alternate without inheriting the removed launch settings.
+    var first = kept[0];
+    return [{ ...first, source: first.name, title: game.title, tags: game.tags, sources: kept }];
+  });
+}
+
 function publishgames() {
   // A full retry can replace the saved snapshot once all providers are back.
   if (cachedBase && gamelistbyload.filter(Boolean).length === gamesources.length)
@@ -998,6 +1012,7 @@ function loadgamesource(source, index) {
         });
       if (!list.length)
         throw new Error("No playable games in catalog: " + source.url);
+      discardCachedProvider(source.name);
       gamelistbyload[index] = list;
       var errorindex = window.gamesLoadErrors.indexOf(source.url);
       if (errorindex !== -1) window.gamesLoadErrors.splice(errorindex, 1);
@@ -1051,9 +1066,9 @@ async function loadgamesdata() {
   return window.games;
 }
 
-window.gamesretryfailed = function (refreshIfComplete) {
-  // A deep link can be newer than an otherwise complete cached catalog.
-  var all = refreshIfComplete === true && !window.gamesLoadErrors.length;
+window.gamesretryfailed = function (refreshAll) {
+  // A deep link may be newer than a cached provider even during another outage.
+  var all = refreshAll === true && (cachedBase !== null || !window.gamesLoadErrors.length);
   var requests = [];
   gamesources.forEach(function (source, index) {
     if (all || window.gamesLoadErrors.indexOf(source.url) !== -1)
